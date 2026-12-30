@@ -16,6 +16,8 @@
     "dev:public": "node apps/public-experience/src/main.ts",
     "dev:signed-in": "node apps/signed-in-experience/src/main.ts",
     "test:smoke": "node tools/smoke.ts",
+    "investigate": "node tools/investigate.ts",
+    "investigate:report": "node tools/investigation-report.ts",
     "compare:reference": "node tools/compare.ts"
   },
   "devDependencies": {
@@ -26,6 +28,7 @@
     "@ba-lab/signed-in-experience": "workspace:*",
     "@playwright/test": "1.64.1",
     "@types/node": "22.15.30",
+    "axe-core": "4.14.1",
     "playwright-core": "1.64.1",
     "typescript": "5.9.3"
   }

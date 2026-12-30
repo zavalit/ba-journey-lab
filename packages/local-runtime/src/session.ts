@@ -1,5 +1,8 @@
 import type { Capture } from "@ba-lab/capture";
 import type { Fixture } from "@ba-lab/fixtures";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { chromium, type BrowserContext, type Page, type Request } from "playwright-core";
 import type { Experience } from "./experience.ts";
 import { assertIsolated } from "./isolation.ts";
@@ -18,23 +21,47 @@ export type Session = Readonly<{
   close(): Promise<void>;
 }>;
 
+// A second barrier behind the sandbox: names do not resolve, and nothing is fetched on the browser's own account.
+const barrier = ["--host-resolver-rules=MAP * ~NOTFOUND", "--dns-prefetch-disable", "--disable-background-networking", "--no-pings"];
+
+type Launched = Readonly<{ context: BrowserContext; version: string; close(): Promise<void> }>;
+
+async function launch({ locale, timezone, viewport }: Experience["browser"], headless: boolean): Promise<Launched> {
+  const browser = await chromium.launch({ headless, args: barrier });
+  const context = await browser.newContext({ locale, timezoneId: timezone, viewport, serviceWorkers: "block", acceptDownloads: false });
+  return { context, version: browser.version(), close: () => browser.close() };
+}
+
+/** Real page zoom, as set in the browser's own settings. It needs a profile and the full Chromium, and the window decides the size of the page. */
+async function launchZoomed({ locale, timezone }: Experience["browser"], headless: boolean, zoom: Zoom): Promise<Launched> {
+  const profile = mkdtempSync(path.join(tmpdir(), "ba-lab-zoom-"));
+  mkdirSync(path.join(profile, "Default"));
+  // Chromium stores zoom as a level, where each step is a factor of 1.2.
+  writeFileSync(path.join(profile, "Default/Preferences"), JSON.stringify({ partition: { default_zoom_level: { x: Math.log(zoom.factor) / Math.log(1.2) } } }));
+  const context = await chromium.launchPersistentContext(profile, {
+    headless, channel: "chromium", args: [...barrier, `--window-size=${zoom.window.width},${zoom.window.height}`],
+    locale, timezoneId: timezone, viewport: null, serviceWorkers: "block", acceptDownloads: false,
+  });
+  return {
+    context, version: context.browser()?.version() ?? "unknown",
+    close: async () => { await context.close(); rmSync(profile, { recursive: true, force: true }); },
+  };
+}
+
+/** `window` is the outer size of the browser window. */
+export type Zoom = Readonly<{ factor: number; window: Readonly<{ width: number; height: number }> }>;
+
 /** Starts a disposable browser on an original address, with every request answered from the capture or the fixture. */
 export async function openSession(
   experience: Pick<Experience, "startUrl" | "browser">,
   capture: Capture,
   fixture: Fixture,
-  options: Readonly<{ headless: boolean }>,
+  options: Readonly<{ headless: boolean; zoom?: Zoom }>,
 ): Promise<Session> {
   await assertIsolated();
   const traffic: Traffic[] = [];
   const boundaries: string[] = [];
-  // A second barrier behind the sandbox: names do not resolve, and nothing is fetched on the browser's own account.
-  const browser = await chromium.launch({
-    headless: options.headless,
-    args: ["--host-resolver-rules=MAP * ~NOTFOUND", "--dns-prefetch-disable", "--disable-background-networking", "--no-pings"],
-  });
-  const { locale, timezone, viewport } = experience.browser;
-  const context = await browser.newContext({ locale, timezoneId: timezone, viewport, serviceWorkers: "block", acceptDownloads: false });
+  const { context, version, close } = options.zoom ? await launchZoomed(experience.browser, options.headless, options.zoom) : await launch(experience.browser, options.headless);
 
   const seed = fixture.seed?.(Date.now()) ?? null;
   const seeds = (seed?.storage ?? []).map(({ origin, sessionStorage }) => ({ url: `${origin}/__ba-lab-seed`, sessionStorage }));
@@ -89,7 +116,7 @@ export async function openSession(
     }
   }
   if (seeds.length === 0) await page.goto(experience.startUrl);
-  return { page, context, traffic, boundaries, browserVersion: browser.version(), close: () => browser.close() };
+  return { page, context, traffic, boundaries, browserVersion: version, close };
 }
 
 function isDocumentNavigation(request: Request): boolean {

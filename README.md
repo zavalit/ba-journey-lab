@@ -32,6 +32,8 @@ pnpm dev:signed-in                           # opens a window; close it to end
 | `pnpm check` | Type check and workspace contracts: private files invisible to git, package boundaries, pinned versions |
 | `pnpm test` | Unit tests with samples owned by this project |
 | `pnpm test:smoke` | Interaction checks, each run twice from a reset and compared |
+| `pnpm investigate` | Investigation probes in `tests/spike-1`, each run twice from a reset. They record what happens and judge nothing. Takes about three minutes. `pnpm investigate -- public` runs one file and replaces only its records. |
+| `pnpm investigate:report` | Checks `.private/reports/spike-1/findings.json` against the records of the last full run and writes a German report next to it |
 | `pnpm dev:signed-in -- --fixture profile-empty` | A01 with another starting condition: `profile-populated` (default), `profile-empty`, `profile-long-content`, `profile-incomplete` |
 | `pnpm dev:public` | P01 |
 | `pnpm capture:sanitize -- <raw.har> <id> --page <url>` | Turns a recording into a reviewed capture |
@@ -43,6 +45,8 @@ pnpm dev:signed-in                           # opens a window; close it to end
 - **Isolation.** The launcher runs Node and Chromium inside the macOS sandbox with all connections denied, including to this machine. Before a browser starts, the process proves that two targets which answer outside the sandbox are refused inside it. Otherwise nothing opens. `sandbox-exec` is marked deprecated by Apple but works on macOS 26.6.
 - **Serving.** There is no local server. Playwright answers each request from the capture under its original `https://` address, so BA files stay byte-identical and no ordinary browser can open them by accident.
 - **Sign-in.** The fixture writes the session that BA's own login code looks for, before the page exists. The token is unsigned and worthless elsewhere.
+- **Zoom.** `openSession` takes an optional `zoom`, which sets the real page zoom of the browser in a window of a given size. A smaller viewport and real zoom are recorded as different settings.
+- **Investigation.** Key presses are real, and the same element keeps the same number within a session. Names, roles and states come from the browser's accessibility tree, so they do not show what a screen reader says. Records, pictures and findings stay in `.private/`. Automated rules (axe-core) only give leads for a review by hand.
 - **Reset.** Every start uses a new browser profile and new fixture data.
 
 Packages: `capture` (sanitize, store, inventory), `fixtures` (fictional data), `local-runtime` (isolation, routing, observation). Apps define one journey each. `tools/` holds root commands that need both.

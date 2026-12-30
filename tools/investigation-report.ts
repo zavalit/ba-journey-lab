@@ -1,0 +1,180 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/**
+ * Checks the private findings against the records they refer to and writes the German report next to them.
+ * This file knows the shape of a finding and nothing about any particular one.
+ */
+type EvidenceStatus = "source-confirmed" | "local-reproduced" | "fixture-dependent" | "environment-gap" | "inconclusive" | "no-issue-observed";
+type Occurrence = Readonly<{
+  journey: "P01" | "A01"; state: string; captureId: string; revision: string; fixture: string; browser: string; viewport: string; inputMethod: string;
+  steps: readonly string[]; artifactIds: readonly string[]; repeats: string; limitation?: string; sourceReference?: string;
+}>;
+type Finding = Readonly<{
+  id: string; title: string; group: keyof typeof groups; task: string; expected: string; observed: string; userImpact: string;
+  /** "none" belongs to entries that describe no problem. */
+  severity: keyof typeof severities; evidenceStatus: EvidenceStatus; criteriaForReview: readonly string[]; manualReviewPending: boolean;
+  occurrences: readonly Occurrence[]; nextVerification: string; remediationIdea?: string;
+}>;
+type About = Readonly<{ title: string; summary: readonly string[]; questions: readonly string[]; method: readonly string[]; limits: readonly string[]; references: readonly Readonly<{ label: string; url: string }>[] }>;
+
+const groups = { "focus-keyboard": "Fokus und Tastatur", semantics: "Semantik", "forms-recovery": "Formular und Korrektur", "visual-presentation": "Darstellung", "information-navigation": "Information und Navigation" };
+const severities = { blocker: "blockierend", major: "schwer", moderate: "mittel", minor: "gering", unknown: "offen", none: "keine" };
+/** In the order of the report. */
+const sections: Readonly<Record<EvidenceStatus, Readonly<{ heading: string; label: string; note: string; short?: true }>>> = {
+  "source-confirmed": { heading: "An der echten Seite bestätigt", label: "an der echten Seite bestätigt", note: "Genau dieses Verhalten wurde von einer Person einmal auf der echten Seite gesehen. Alles Weitere in der Beschreibung stammt aus der lokalen Untersuchung und ist so gekennzeichnet." },
+  "local-reproduced": { heading: "Lokal reproduziert, Prüfung an der echten Seite offen", label: "lokal reproduziert", note: "Beobachtet mit dem aufgezeichneten Original-Frontend und fiktiven Daten, jeweils in zwei Durchläufen ab Neustart. Die Bestätigung an der echten Seite steht aus." },
+  "fixture-dependent": { heading: "Abhängig von nachgebildeten Antworten", label: "abhängig von nachgebildeten Antworten", note: "Die Anzeige stammt aus dem Original-Frontend, die Antwort des Servers ist angenommen. Eine Aussage über den Echtbetrieb ist erst nach einer Prüfung in einer Testumgebung der BA möglich." },
+  inconclusive: { heading: "Nicht eindeutig", label: "nicht eindeutig", note: "Die Beobachtung oder der Maßstab reicht für eine Einordnung nicht aus." },
+  "no-issue-observed": { heading: "Ohne Befund", label: "kein Problem beobachtet", note: "Hier trat im untersuchten Umfang das erwartete Verhalten ein.", short: true },
+  "environment-gap": { heading: "Bekannte Lücken des Aufbaus, keine Befunde", label: "Lücke des Aufbaus", note: "Diese Effekte entstehen durch die lokale Umgebung. Sie sagen nichts über die Seiten der BA aus.", short: true },
+};
+
+const directory = path.join(fileURLToPath(new URL("../", import.meta.url)), ".private/reports/spike-1");
+const read = (name: string): unknown => {
+  const file = path.join(directory, name);
+  if (!existsSync(file)) { console.error(`${name} is missing in .private/reports/spike-1`); process.exit(1); }
+  return JSON.parse(readFileSync(file, "utf8"));
+};
+const run = read("run.json") as Readonly<{ startedAt: string; filter: readonly string[]; revision: string; system: string; node: string; playwright: string; axe: string; captures: readonly Readonly<{ captures: readonly string[]; capturedOn: string | null }>[] }>;
+const repeatability = read("repeatability.json") as Readonly<{ records: number; identical: number; varying: readonly string[] }>;
+const { about, findings } = read("findings.json") as Readonly<{ about: About; findings: readonly Finding[] }>;
+
+// Validation. A finding without a record from both runs is a claim, and claims do not go into the report.
+const problems: string[] = [];
+const ids = new Set(findings.map((f) => f.id));
+if (ids.size !== findings.length) problems.push("An id is used twice");
+if (run.filter.length > 0) problems.push("The records come from a filtered run. Run pnpm investigate without a filter first");
+const captures = new Set(run.captures.flatMap((c) => c.captures));
+const text = (v: unknown) => typeof v === "string" && v.trim() !== "";
+const list = (v: unknown) => Array.isArray(v) && v.every(text);
+for (const key of ["summary", "questions", "method", "limits"] as const) if (!list(about[key])) problems.push(`about.${key} must be a list of texts`);
+for (const f of findings) {
+  const wrong = (what: string) => problems.push(`${f.id}: ${what}`);
+  if (!/^(P01|A01)-[A-Z]+-\d{3}$/.test(f.id)) wrong("unexpected id");
+  for (const key of ["title", "task", "expected", "observed", "userImpact", "nextVerification"] as const) if (!text(f[key])) wrong(`${key} is empty`);
+  if (!Object.hasOwn(groups, f.group)) wrong(`unknown group ${f.group}`);
+  if (!Object.hasOwn(severities, f.severity)) wrong(`unknown severity ${f.severity}`);
+  if (!Object.hasOwn(sections, f.evidenceStatus)) { wrong(`unknown evidence status ${f.evidenceStatus}`); continue; }
+  if (!list(f.criteriaForReview)) wrong("criteriaForReview must be a list of texts");
+  if (typeof f.manualReviewPending !== "boolean") wrong("manualReviewPending must be true or false");
+  const harmless = f.evidenceStatus === "no-issue-observed" || f.evidenceStatus === "environment-gap";
+  if (harmless !== (f.severity === "none")) wrong("severity none belongs to entries without a problem, and only to them");
+  if (f.occurrences.length === 0 && f.evidenceStatus !== "environment-gap") wrong("no occurrence");
+  if (f.evidenceStatus === "source-confirmed" && !f.occurrences.some((o) => text(o.sourceReference))) wrong("source-confirmed without a source reference");
+  for (const [i, o] of f.occurrences.entries()) {
+    const at = (what: string) => wrong(`occurrence ${i + 1}: ${what}`);
+    for (const key of ["state", "fixture", "browser", "viewport", "inputMethod", "repeats"] as const) if (!text(o[key])) at(`${key} is empty`);
+    if (o.journey !== "P01" && o.journey !== "A01") at(`unknown journey ${o.journey}`);
+    if (!captures.has(o.captureId)) at(`capture ${o.captureId} was not part of the run`);
+    if (o.revision !== run.revision) at("revision differs from the run");
+    if (!list(o.steps) || o.steps.length === 0) at("no steps");
+    if (!list(o.artifactIds) || o.artifactIds.length === 0) at("no artifact");
+    for (const a of o.artifactIds) {
+      const needed = a.startsWith("screens/") ? [a] : [`observations/0/${a}.json`, `observations/1/${a}.json`];
+      for (const n of needed) if (!existsSync(path.join(directory, n))) at(`${n} does not exist`);
+      if (repeatability.varying.includes(`${a}.json`) && !text(o.limitation)) at(`${a} differed between the two runs, which needs a limitation`);
+    }
+  }
+  for (const [mentioned] of JSON.stringify(f).matchAll(/\b(?:P01|A01)-[A-Z]+-\d{3}\b/g)) if (!ids.has(mentioned)) wrong(`refers to ${mentioned}, which does not exist`);
+}
+if (problems.length > 0) {
+  for (const p of problems) console.error(p);
+  console.error(`${problems.length} problems. No report was written.`);
+  process.exit(1);
+}
+
+const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/** Escapes, then turns the id of another finding into a link. */
+const prose = (s: string, own = "") => escape(s).replace(/\b(?:P01|A01)-[A-Z]+-\d{3}\b/g, (id) => (id === own || !ids.has(id) ? id : `<a href="#${id}">${id}</a>`));
+const items = (all: readonly string[], tag: "ul" | "ol" = "ul", own = "") => `<${tag}>${all.map((x) => `<li>${prose(x, own)}</li>`).join("")}</${tag}>`;
+const rows = (all: readonly (readonly [string, string])[]) => `<dl>${all.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
+
+const rank = Object.keys(severities);
+const of = (status: EvidenceStatus) => findings.filter((f) => f.evidenceStatus === status).sort((a, b) => rank.indexOf(a.severity) - rank.indexOf(b.severity));
+
+const evidence = (f: Finding) => f.occurrences.length === 0 ? "" : `<details><summary>Belege und Bedingungen<span class="sr"> zu ${f.id}</span></summary>${f.occurrences.map((o, i) => `
+  <h4>${f.occurrences.length > 1 ? `Vorkommen ${i + 1}: ` : ""}${prose(o.state, f.id)}</h4>
+  ${i > 0 ? `<p>Schritte:</p>${items(o.steps, "ol", f.id)}` : ""}
+  ${rows([["Aufzeichnung", escape(o.captureId)], ["Testdaten", escape(o.fixture)], ["Browser", escape(o.browser)], ["Ansicht", escape(o.viewport)], ["Eingabe", escape(o.inputMethod)], ["Wiederholung", escape(o.repeats)],
+    ...(o.sourceReference ? [["Echte Seite", prose(o.sourceReference, f.id)] as const] : []), ...(o.limitation ? [["Einschränkung", prose(o.limitation, f.id)] as const] : []),
+    ["Protokolle", o.artifactIds.map((a) => `<code>${escape(a)}</code>`).join(", ")]])}`).join("")}</details>`;
+
+const card = (f: Finding) => `
+<article id="${f.id}" aria-labelledby="t-${f.id}">
+  <h3 id="t-${f.id}"><span class="id">${f.id}</span> ${escape(f.title)}</h3>
+  <p class="meta">Schwere: <strong>${severities[f.severity]}</strong> · Beleg: <strong>${sections[f.evidenceStatus].label}</strong> · ${groups[f.group]}</p>
+  ${rows([["Aufgabe", prose(f.task, f.id)], ["Beobachtet", prose(f.observed, f.id)], ["Erwartet", prose(f.expected, f.id)], ["Folge", prose(f.userImpact, f.id)]])}
+  <h4>Kürzester Weg zum Nachstellen</h4>${items(f.occurrences[0]!.steps, "ol", f.id)}
+  ${rows([["Zu prüfen gegen", f.criteriaForReview.length ? f.criteriaForReview.map((c) => prose(c, f.id)).join("; ") : "kein Kriterium, Frage der Gebrauchstauglichkeit"], ["Nächste Prüfung", prose(f.nextVerification, f.id)], ...(f.remediationIdea ? [["Vorschlag", prose(f.remediationIdea, f.id)] as const] : [])])}
+  ${f.manualReviewPending ? "<p class=\"meta\">Die fachliche Prüfung von Hand steht noch aus.</p>" : ""}
+  ${evidence(f)}
+</article>`;
+const line = (f: Finding) => `
+<article id="${f.id}" aria-labelledby="t-${f.id}" class="short">
+  <h3 id="t-${f.id}"><span class="id">${f.id}</span> ${escape(f.title)}</h3>
+  <p>${prose(f.observed, f.id)}</p>
+  ${evidence(f)}
+</article>`;
+
+const order = Object.keys(sections) as EvidenceStatus[];
+const present = order.filter((s) => of(s).length > 0);
+const leading = order.filter((s) => !sections[s].short).flatMap(of);
+const day = new Intl.DateTimeFormat("de-DE", { dateStyle: "long", timeZone: "Europe/Berlin" }).format(new Date(run.startedAt));
+
+const html = `<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escape(about.title)}</title>
+<style>
+:root { color-scheme: light dark; --line: light-dark(#c5c9d0, #4a505a); --soft: light-dark(#f4f5f7, #22262c); --quiet: light-dark(#4b5360, #b4bbc6); --link: light-dark(#0b4fa8, #8fc0ff); }
+* { box-sizing: border-box; }
+body { margin: 0; font: 1rem/1.55 system-ui, sans-serif; color: light-dark(#14181f, #eceff3); background: light-dark(#fff, #16191d); overflow-wrap: break-word; }
+header, main, footer { max-width: 52rem; margin: 0 auto; padding: 0 1.25rem; }
+header { padding-top: 2rem; } footer { padding-bottom: 3rem; color: var(--quiet); }
+h1 { font-size: 1.8rem; line-height: 1.25; margin: 0 0 .5rem; } h2 { font-size: 1.4rem; line-height: 1.3; margin: 3rem 0 .5rem; } h3 { font-size: 1.12rem; line-height: 1.35; margin: 0 0 .25rem; } h4 { font-size: 1rem; margin: 1rem 0 .25rem; }
+a { color: var(--link); } :focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+.skip { position: absolute; left: -999rem; } .skip:focus { left: 1rem; top: 1rem; padding: .5rem 1rem; background: light-dark(#fff, #16191d); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.meta { color: var(--quiet); margin: 0 0 .75rem; } .id { font-variant-numeric: tabular-nums; color: var(--quiet); font-weight: 600; white-space: nowrap; }
+article { border-top: 1px solid var(--line); padding: 1.5rem 0; } article.short { padding: 1rem 0; } article.short p { margin: .25rem 0 .5rem; }
+dl { margin: .5rem 0; } dl > div { margin: .5rem 0; } dt { font-weight: 600; } dd { margin: 0; }
+@media (min-width: 40rem) { dl > div { display: grid; grid-template-columns: 9.5rem 1fr; gap: 1rem; } }
+ol, ul { padding-left: 1.4rem; margin: .25rem 0 .75rem; } li { margin: .25rem 0; }
+details { margin-top: .75rem; } summary { cursor: pointer; color: var(--link); padding: .25rem 0; } details[open] { background: var(--soft); padding: .25rem 1rem 1rem; }
+code { font-size: .88em; overflow-wrap: anywhere; }
+.narrow { display: none; }
+table { border-collapse: collapse; width: 100%; margin: 1rem 0; } caption { text-align: left; font-weight: 600; padding-bottom: .5rem; } th, td { text-align: left; vertical-align: top; padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--line); }
+@media (max-width: 40rem) { table, tbody, tr, td, th[scope=row] { display: block; } thead { position: absolute; clip-path: inset(50%); } tr { border-bottom: 1px solid var(--line); padding: .5rem 0; } th, td { border: 0; padding: .1rem 0; } .narrow { display: inline; } }
+@media print { nav, .skip { display: none; } article { break-inside: avoid-page; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#inhalt">Zum Inhalt springen</a>
+<header>
+  <h1>${escape(about.title)}</h1>
+  <p class="meta">Untersuchung vom ${day}. Entwurf, nicht veröffentlicht. Keine Zertifizierung und keine Aussage zur Konformität.</p>
+</header>
+<main id="inhalt" tabindex="-1">
+<section aria-labelledby="kurz"><h2 id="kurz">Kurzfassung</h2>
+${about.summary.map((p) => `<p>${prose(p)}</p>`).join("\n")}
+<table role="table"><caption>Alle Punkte mit möglichem Handlungsbedarf</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Befund</th><th scope="col" role="columnheader">Schwere</th><th scope="col" role="columnheader">Beleg</th></tr></thead>
+<tbody role="rowgroup">${leading.map((f) => `<tr role="row"><th scope="row" role="rowheader"><a href="#${f.id}">${f.id}</a> ${escape(f.title)}</th><td role="cell"><span class="narrow">Schwere: </span>${severities[f.severity]}</td><td role="cell"><span class="narrow">Beleg: </span>${sections[f.evidenceStatus].label}</td></tr>`).join("")}</tbody></table>
+${about.questions.length ? `<h3>Fragen an das UAC</h3>${items(about.questions)}` : ""}
+</section>
+<nav aria-labelledby="toc"><h2 id="toc">Inhalt</h2><ul>${present.map((s) => `<li><a href="#s-${s}">${sections[s].heading}</a> (${of(s).length})</li>`).join("")}<li><a href="#methode">Vorgehen und Grenzen</a></li><li><a href="#quellen">Quellen</a></li></ul></nav>
+${present.map((s) => `<section aria-labelledby="s-${s}"><h2 id="s-${s}">${sections[s].heading}</h2><p>${sections[s].note}</p>${of(s).map(sections[s].short ? line : card).join("")}</section>`).join("\n")}
+<section aria-labelledby="methode"><h2 id="methode">Vorgehen und Grenzen</h2>${items(about.method)}<h3>Grenzen</h3>${items(about.limits)}
+<h3>Technischer Stand</h3>${rows([["Aufzeichnungen", escape([...captures].join(", "))], ["Aufgezeichnet am", escape([...new Set(run.captures.map((c) => c.capturedOn ?? "unbekannt"))].join(", "))], ["Revision", `<code>${escape(run.revision)}</code>`], ["Werkzeuge", escape(`Playwright ${run.playwright}, axe-core ${run.axe}, Node ${run.node}, ${run.system}`)], ["Wiederholbarkeit", `${repeatability.identical} von ${repeatability.records} Protokollen in beiden Durchläufen gleich`]])}
+</section>
+<section aria-labelledby="quellen"><h2 id="quellen">Quellen</h2><ul>${about.references.map((r) => `<li><a href="${escape(r.url)}">${escape(r.label)}</a></li>`).join("")}</ul></section>
+</main>
+<footer><p>Unabhängige Untersuchung, nicht im Auftrag der Bundesagentur für Arbeit. Alle gezeigten Personendaten sind erfunden.</p></footer>
+</body>
+</html>
+`;
+writeFileSync(path.join(directory, "bericht.html"), html);
+console.log(`${findings.length} entries checked: ${present.map((s) => `${of(s).length} ${s}`).join(", ")}. Report: .private/reports/spike-1/bericht.html`);
