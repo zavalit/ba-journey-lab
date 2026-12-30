@@ -2,7 +2,7 @@ import { test } from "@playwright/test";
 import { settled } from "@ba-lab/local-runtime";
 import { record } from "../smoke/observations.ts";
 import { cvPage, dialogs, fade, isAdd, missing, openCv, openEditor } from "./cv.ts";
-import { begin, brief, bypass, Hand, listen, picture } from "./probe.ts";
+import { begin, brief, bypass, Hand, listen, picture, precondition } from "./probe.ts";
 
 test.skip(missing, "missing-input: no reviewed capture of the CV page on this machine");
 
@@ -12,10 +12,10 @@ test("cv page: from the first load to the button that adds an entry", async ({},
   const session = await begin(cvPage, "profile-populated");
   const hand = await Hand.on(session);
   const start = await hand.see();
-  const cookies = await hand.until(isDecline);
+  const cookies = await hand.reach(isDecline);
   const afterCookies = await hand.press("Enter", fade);
   const cookieEffort = hand.count();
-  const path = await hand.until(isAdd);
+  const path = await hand.reach(isAdd);
   const effort = hand.count();
   const ways = await bypass(session.page);
   await picture(session.page, info, "cv-populated", true);
@@ -23,7 +23,7 @@ test("cv page: from the first load to the button that adds an entry", async ({},
   await session.page.reload();
   await settled(session);
   const again = await Hand.on(session);
-  const returning = { dialogs: await dialogs(session).count(), start: brief(await again.see()), stops: (await again.until(isAdd)).stops.length };
+  const returning = { dialogs: await dialogs(session).count(), start: brief(await again.see()), stops: (await again.reach(isAdd)).stops.length };
   record(info, { start: brief(start), cookieStops: cookies.stops.map(brief), cookieEffort, afterCookies: brief(afterCookies), path: path.stops.map(brief), effort, returning, ways });
   await session.close();
 });
@@ -32,7 +32,7 @@ test("cv page: show more entries", async ({}, info) => {
   const { session, hand } = await openCv("profile-long-content");
   const rows = () => session.page.getByRole("table", { name: "Berufliche Tätigkeiten" }).getByRole("row").count();
   const before = await rows();
-  const more = await hand.until((s) => /anzeigen$/.test(s.name) && s.states["expanded"] !== undefined && /Berufliche/.test(s.name));
+  const more = await hand.reach((s) => /anzeigen$/.test(s.name) && s.states["expanded"] !== undefined && /Berufliche/.test(s.name));
   const heard = await listen(session.page);
   const opened = await hand.press("Enter", fade);
   const after = await rows();
@@ -41,7 +41,7 @@ test("cv page: show more entries", async ({}, info) => {
   await hand.press("Shift+Tab");
   const up = [];
   for (let i = 0; i < 3; i++) up.push(brief(await hand.press("Shift+Tab")));
-  record(info, { before, control: more.reached && { stop: brief(more.reached), states: more.reached.states, presses: more.stops.length }, opened: { stop: brief(opened), states: opened.states, same: opened.id === more.reached?.id }, after, heard: await heard(), next, up });
+  record(info, { before, control: { stop: brief(more.reached), name: more.reached.name, text: more.reached.text, states: more.reached.states, presses: more.stops.length }, opened: { stop: brief(opened), states: opened.states, same: opened.id === more.reached.id }, after, heard: await heard(), next, up });
   await session.close();
 });
 
@@ -49,11 +49,11 @@ test("cv page: names of all dialogs that add an entry", async ({}, info) => {
   const { session, hand } = await openCv("profile-empty");
   const found = [];
   for (let i = 0; i < 4; i++) {
-    const add = await hand.until((s) => s.name.startsWith("Eintrag hinzufügen"));
+    const add = await hand.reach((s) => s.name.startsWith("Eintrag hinzufügen"));
     const first = await hand.press("Enter", fade + 400);
     const dialog = dialogs(session);
-    found.push({ button: add.reached?.name, visibleButtonText: "Eintrag hinzufügen", dialogName: await dialog.getAttribute("aria-label"), title: (await dialog.getByRole("heading").first().innerText()).trim(), firstFocus: brief(first) });
-    await hand.until((s) => s.name === "Abbrechen", "Shift+Tab", 20);
+    found.push({ button: add.reached.name, buttonText: add.reached.text, dialogName: (await hand.look(dialog)).name, title: (await dialog.getByRole("heading").first().innerText()).trim(), firstFocus: brief(first) });
+    await hand.reach((s) => s.name === "Abbrechen", "Shift+Tab", 20);
     await hand.press("Enter", fade);
   }
   record(info, found);
@@ -66,12 +66,13 @@ test("cv page: a draft beside submitted entries", async ({}, info) => {
   await hand.type("Buchh", 1100);
   await hand.press("ArrowDown");
   await hand.press("Enter", 200);
-  await hand.until((s) => s.element.endsWith("von-monat-select"));
+  await hand.reach((s) => s.element.endsWith("von-monat-select"));
   await hand.type("Mai", 100);
-  await hand.until((s) => s.element.endsWith("von-jahr-input"));
+  await hand.reach((s) => s.element.endsWith("von-jahr-input"));
   await hand.type("2024", 100);
-  await hand.until((s) => s.element === "button#erfassen-modal-ok");
+  await hand.reach((s) => s.element === "button#erfassen-modal-ok");
   await hand.press("Enter", fade + 600);
+  precondition(await dialogs(session).count() === 0, "the draft is saved and the editor closed");
   const table = session.page.getByRole("table", { name: "Berufliche Tätigkeiten" });
   const visible = await table.evaluate((t) => [...t.querySelectorAll("tr")].map((r) => ({
     look: { background: getComputedStyle(r).backgroundColor, class: r.className, border: getComputedStyle(r).borderLeft },
@@ -95,7 +96,7 @@ test("cv page: a draft beside submitted entries", async ({}, info) => {
   const asked: string[] = [];
   session.page.on("dialog", (d) => { asked.push(d.type()); void d.accept(); });
   const address = session.page.url();
-  await hand.until((s) => s.name === "Zurück");
+  await hand.reach((s) => s.name === "Zurück");
   await hand.press("Enter", fade + 900);
   await settled(session);
   const leaving = { from: address, to: session.page.url(), dialogs: session.page.url() === address ? await dialogs(session).count() : 0, browserAsked: asked, boundaries: session.boundaries };

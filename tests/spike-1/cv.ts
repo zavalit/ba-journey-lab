@@ -2,7 +2,7 @@ import { hasCapture, captureOf, type Session } from "@ba-lab/local-runtime";
 import { signedInExperience } from "@ba-lab/signed-in-experience";
 import type { Locator } from "playwright-core";
 import { declineCookies } from "../smoke/support.ts";
-import { begin, Hand, type Setting, type Stop } from "./probe.ts";
+import { begin, brief, Hand, precondition, type Setting, type Stop } from "./probe.ts";
 
 /** The CV page, opened directly. The way there from the profile is a probe of its own. */
 export const cvPage = { ...signedInExperience, startUrl: "https://www.arbeitsagentur.de/arbeitslos-melden/pd/lebenslauf?ursprung=profil" };
@@ -22,9 +22,10 @@ export const dialogs = (s: Session): Locator => s.page.getByRole("dialog").filte
 
 /** From the start of the page to the open editor with real keys only. */
 export async function openEditor(hand: Hand): Promise<{ opener: Stop; first: Stop }> {
-  const { reached } = await hand.until(isAdd);
-  if (!reached) throw new Error("The button that adds an entry was not reached by keyboard");
+  const { reached } = await hand.reach(isAdd);
   const first = await hand.press("Enter", fade + 400);
+  precondition(await hand.page.getByRole("dialog").filter({ visible: true }).count() === 1, "exactly one dialog is open");
+  precondition(first.within.some((w) => w.startsWith("dialog")), `the focus is inside the dialog, not on ${brief(first)}`);
   return { opener: reached, first };
 }
 

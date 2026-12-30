@@ -47,14 +47,14 @@ for (const [key, setting] of Object.entries(settings))
     await picture(session.page, info, file("editor", key));
     const round = await hand.walk("Tab", 13);
     // Escape in a late field: does the view stay where the person was working?
-    await hand.until((s) => s.element.endsWith("bis-jahr-input"));
+    await hand.reach((s) => s.element.endsWith("bis-jahr-input"));
     const late = await hand.steady();
     const lateInView = () => session.page.locator("#Berufspraxis-bis-jahr-input").evaluate((e) => { const r = e.getBoundingClientRect(); return { top: Math.round(r.top), inView: r.top >= 0 && r.bottom <= innerHeight }; });
     const beforeEscape = await lateInView();
     await hand.press("Escape", fade);
     const escape = { field: brief(late), beforeEscape, focus: brief(await hand.see()), afterEscape: await lateInView() };
     await picture(session.page, info, file("editor-escape", key));
-    await hand.until((s) => s.element === "button#erfassen-modal-ok");
+    await hand.reach((s) => s.element === "button#erfassen-modal-ok");
     const after = await hand.press("Enter", fade);
     await picture(session.page, info, file("editor-error", key));
     const message = await session.page.locator("#erfassen-modal [role=alert]").first().evaluate((e) => { const r = e.getBoundingClientRect(); return { text: e.textContent?.trim(), top: Math.round(r.top), bottom: Math.round(r.bottom), window: innerHeight }; });
@@ -91,7 +91,7 @@ test("presentation: cv page, show more at real zoom", async ({}, info) => {
   await declineCookies(session);
   const { page } = session;
   const hand = await Hand.on(session);
-  await hand.until((s) => s.element.endsWith("Berufspraxis-collapsebutton"));
+  await hand.reach((s) => s.element.endsWith("Berufspraxis-collapsebutton"));
   const stop = await hand.steady();
   await picture(page, info, "cv-zoom400-more");
   record(info, { stop: brief(stop), box: stop.box, covered: stop.covered, scrolledSideways: await page.evaluate(() => Math.round(scrollX)), width: await overflow(page) });

@@ -46,7 +46,7 @@ test("public: ways to the question", async ({}, info) => {
   const { page } = session;
   const cookieDialogs = await page.getByRole("dialog", { name: "Cookie-Einstellungen" }).count();
   const start = brief(await hand.see());
-  const plain = await hand.until(isQuestion);
+  const plain = await hand.reach(isQuestion);
   const place = await page.getByRole("button", { name: /^Kann ich mich arbeitsuchend und arbeitslos/ }).evaluate((e) => ({ top: Math.round(e.getBoundingClientRect().top + scrollY), pageHeight: document.documentElement.scrollHeight, window: innerHeight }));
   const ways = await bypass(page);
   await page.goto(experience.startUrl);
@@ -55,14 +55,14 @@ test("public: ways to the question", async ({}, info) => {
   await skipping.press("Tab");
   const skipped = await skipping.press("Enter", 400);
   const target = await skipTarget(page);
-  const viaSkip = await skipping.until(isQuestion);
+  const viaSkip = await skipping.reach(isQuestion);
   const skipEffort = skipping.count();
   await page.goto(experience.startUrl);
   await settled(session);
   const jumping = await Hand.on(session);
-  const contents = await jumping.until((s) => s.role === "link" && s.name.startsWith("Fragen und Antworten zu Ihrem Zugang"));
+  const contents = await jumping.reach((s) => s.role === "link" && s.name.startsWith("Fragen und Antworten zu Ihrem Zugang"));
   const jumped = await jumping.press("Enter", 900);
-  const viaContents = await jumping.until(isQuestion);
+  const viaContents = await jumping.reach(isQuestion);
   record(info, { cookieDialogs, start, plain: { presses: plain.stops.length, stops: plain.stops.map(brief) }, place, ways, skipLink: { target, afterActivation: brief(skipped), next: viaSkip.stops.map(brief), effort: skipEffort }, contents: { presses: contents.stops.length, afterActivation: brief(jumped), next: viaContents.stops.map(brief), effort: jumping.count() } });
   await picture(page, info, "public-question");
   await session.close();
@@ -72,11 +72,12 @@ for (const key of ["Enter", "Space"])
   test(`public: question opened and closed with ${key}`, async ({}, info) => {
     const { session, hand } = await returning();
     const { page } = session;
-    const question = (await hand.until(isQuestion)).reached!;
+    const question = (await hand.reach(isQuestion)).reached;
     const relation = () => page.getByRole("button", { name: question.name }).evaluate((b) => { const a = document.getElementById(b.getAttribute("aria-controls") ?? ""); return { expanded: b.getAttribute("aria-expanded"), controlsExists: !!a, answerRole: a?.getAttribute("role"), labelledby: a?.getAttribute("aria-labelledby"), labelExists: !!document.getElementById(a?.getAttribute("aria-labelledby") ?? ""), visible: a?.checkVisibility(), insideHeading: b.closest("h1,h2,h3,h4,h5,h6")?.localName ?? null }; });
     const closed = await relation();
     const opened = await hand.press(key, panel);
     const open = await relation();
+    const answer = await hand.look(page.locator(`#${await page.getByRole("button", { name: question.name }).getAttribute("aria-controls")}`));
     if (key === "Enter") await picture(page, info, "public-answer");
     const answerLink = await hand.press("Tab");
     const afterLink = await hand.press("Tab");
@@ -86,7 +87,7 @@ for (const key of ["Enter", "Space"])
     const shutState = await relation();
     const next = await hand.press("Tab");
     const previous = await hand.press("Shift+Tab");
-    record(info, { question: brief(question), closed, opened: { same: opened.id === question.id, states: opened.states }, open, answerLink: brief(answerLink), afterLink: brief(afterLink), backOnQuestion: back.id === question.id, shut: { same: shut.id === question.id, state: shutState }, next: brief(next), previousIsQuestion: previous.id === question.id });
+    record(info, { question: brief(question), closed, opened: { same: opened.id === question.id, states: opened.states }, open, answer: { role: answer.role, name: answer.name, text: answer.text }, answerLink: brief(answerLink), afterLink: brief(afterLink), backOnQuestion: back.id === question.id, shut: { same: shut.id === question.id, state: shutState }, next: brief(next), previousIsQuestion: previous.id === question.id });
     await session.close();
   });
 
@@ -101,7 +102,7 @@ test("public: links that start the registration", async ({}, info) => {
   const again = await Hand.on(session);
   const boundaries: string[] = [];
   for (let i = 0; i < stops.filter(isEntry).length; i++) {
-    await again.until(isEntry);
+    await again.reach(isEntry);
     const before = session.boundaries.length;
     await again.press("Enter", 500);
     boundaries.push(session.boundaries.slice(before).join(" ") || `stayed: ${page.url()}`);

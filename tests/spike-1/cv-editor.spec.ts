@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 import { record } from "../smoke/observations.ts";
 import { declineCookies } from "../smoke/support.ts";
 import { cvPage, dialogs, fade, messages, missing, openCv, openEditor, values } from "./cv.ts";
-import { begin, brief, Hand, listen, picture, type Stop } from "./probe.ts";
+import { begin, brief, Hand, listen, picture, precondition, type Stop } from "./probe.ts";
 
 test.skip(missing, "missing-input: no reviewed capture of the CV page on this machine");
 
@@ -18,62 +18,80 @@ const isClose = (s: Stop) => s.element === "button#erfassen-modal-close";
 async function chooseOccupation(hand: Hand) {
   await hand.type("Buchh", 1100);
   await hand.press("ArrowDown");
-  return hand.press("Enter", 200);
+  const chosen = await hand.press("Enter", 200);
+  const value = await hand.page.locator("#Berufspraxis-beruf-input").inputValue();
+  precondition(field.occupation(chosen) && value !== "" && value !== "Buchh" && await hand.page.locator("[role=listbox]").count() === 0, `an occupation is chosen, field "${value}", focus on ${brief(chosen)}`);
+}
+/** What the field with the focus holds, for a select the chosen text. */
+const held = (hand: Hand) => hand.page.evaluate(() => { const e = document.activeElement as HTMLInputElement | HTMLSelectElement; return e instanceof HTMLSelectElement ? (e.selectedOptions[0]?.textContent ?? "").trim() : e.value; });
+/** Goes to a field, types, and makes sure that the text arrived there. */
+async function put(hand: Hand, where: keyof typeof field, text: string, after?: number) {
+  await hand.reach(field[where]);
+  const stop = await hand.type(text, after);
+  const now = await held(hand);
+  precondition(field[where](stop) && now === text, `"${text}" is in the field ${where}, which holds "${now}"`);
 }
 /** Months are typed in letters that exist as keys. Playwright inserts any other letter as text, and it ends up in a different field. */
 type Dates = Partial<Record<"fromMonth" | "fromYear" | "toMonth" | "toYear", string>>;
 async function fill(hand: Hand, x: Readonly<{ occupation?: boolean; employer?: string } & Dates>) {
   if (x.occupation) await chooseOccupation(hand);
-  if (x.employer) { await hand.until(field.employer); await hand.type(x.employer); }
+  if (x.employer) await put(hand, "employer", x.employer);
   for (const f of ["fromMonth", "fromYear", "toMonth", "toYear"] as const) {
-    if (!x[f]) continue;
-    await hand.until(field[f]);
-    await hand.type(x[f]!, 100);
+    if (x[f]) await put(hand, f, x[f], 100);
   }
 }
 
 // Escape, pressed in different conditions, and the way back to the same place.
-const conditions: Record<string, { reach: (hand: Hand) => Promise<unknown>; where: string }> = {
-  "first field, untouched": { where: "Beruf", reach: async () => undefined },
-  "first field, text typed, list open": { where: "Beruf", reach: (h) => h.type("Buchh", 1100) },
-  "first field, text typed, before the list appears": { where: "Beruf", reach: (h) => h.type("Buchh", 50) },
-  "first field, suggestion has the focus": { where: "Beruf", reach: async (h) => { await h.type("Buchh", 1100); await h.press("ArrowDown"); } },
-  "employer, text typed": { where: "Arbeitgeber", reach: async (h) => { await h.until(field.employer); await h.type("Buchhandlung Beispiel"); } },
-  "start month": { where: "Beginn Monat", reach: (h) => h.until(field.fromMonth) },
-  "end year, everything typed": { where: "Ende Jahr", reach: (h) => fill(h, { occupation: true, employer: "Buchhandlung Beispiel", fromMonth: "Mai", fromYear: "2024", toMonth: "Juni", toYear: "2025" }) },
-  "description, text typed": { where: "Beschreibung", reach: async (h) => { await h.until(field.text); await h.type("Beratung und Verkauf"); } },
+const conditions: Record<string, Readonly<{ where: keyof typeof field; listOpen: 0 | 1; onSuggestion?: true; reach: (hand: Hand) => Promise<unknown> }>> = {
+  "first field, untouched": { where: "occupation", listOpen: 0, reach: async () => undefined },
+  "first field, text typed, list open": { where: "occupation", listOpen: 1, reach: (h) => h.type("Buchh", 1100) },
+  "first field, text typed, before the list appears": { where: "occupation", listOpen: 0, reach: (h) => h.type("Buchh", 50) },
+  "first field, suggestion has the focus": { where: "occupation", listOpen: 1, onSuggestion: true, reach: async (h) => { await h.type("Buchh", 1100); await h.press("ArrowDown"); } },
+  "employer, text typed": { where: "employer", listOpen: 0, reach: (h) => put(h, "employer", "Buchhandlung Beispiel") },
+  "start month": { where: "fromMonth", listOpen: 0, reach: (h) => h.reach(field.fromMonth) },
+  "end year, everything typed": { where: "toYear", listOpen: 0, reach: (h) => fill(h, { occupation: true, employer: "Buchhandlung Beispiel", fromMonth: "Mai", fromYear: "2024", toMonth: "Juni", toYear: "2025" }) },
+  "description, text typed": { where: "text", listOpen: 0, reach: (h) => put(h, "text", "Beratung und Verkauf") },
 };
-for (const [name, { reach }] of Object.entries(conditions))
-  test(`editor: escape, ${name}`, async ({}, info) => {
+for (const [name, { where, listOpen, onSuggestion, reach }] of Object.entries(conditions)) {
+  // A suggestion disappears with its list, so the place to return to is always the field.
+  const home = field[where];
+  /** From a reset to the moment after Escape. The state before the key is checked, not assumed. */
+  const escaped = async () => {
     const { session, hand } = await openCv("profile-empty");
     await openEditor(hand);
     await reach(hand);
     const before = await hand.see();
-    // A suggestion disappears with its list, so the place to return to is the field.
-    const home = (s: Stop) => (before.role === "option" ? field.occupation(s) : s.id === before.id);
+    const lists = () => session.page.locator("[role=listbox]").count();
+    const open = await lists();
+    precondition(onSuggestion ? before.role === "option" : home(before), `the focus is ${onSuggestion ? "on a suggestion" : `in the field ${where}`}, not on ${brief(before)}`);
+    precondition(open === listOpen, `${listOpen} open lists, not ${open}`);
     const typed = await values(session);
-    const listOpen = await session.page.locator("[role=listbox]").count();
     hand.count();
     const after = await hand.press("Escape", fade);
+    const outcome = { open: await dialogs(session).count(), listOpen: await lists(), valuesKept: JSON.stringify(await values(session)) === JSON.stringify(typed) };
+    return { session, hand, typed, seen: { before: brief(before), listOpenBefore: open, after: brief(after), samePlace: home(after), indicatorAfter: after.indicator, outcome } };
+  };
+  test(`editor: escape, ${name}`, async ({}, info) => {
+    const one = await escaped();
     // Taken here, because the way back below moves the focus again.
-    if (name === "end year, everything typed") await picture(session.page, info, "editor-after-escape");
-    const outcome = { open: await dialogs(session).count(), listOpen: await session.page.locator("[role=listbox]").count(), valuesKept: JSON.stringify(await values(session)) === JSON.stringify(typed) };
-    // The shortest way back is one of the two directions. Each one starts from the same condition, so Escape is pressed again.
-    const forward = home(after) ? null : await hand.until(home, "Tab", 30);
-    if (forward) await hand.press("Escape", fade);
-    const backward = forward ? await hand.until(home, "Shift+Tab", 30) : null;
-    record(info, {
-      before: brief(before), listOpenBefore: listOpen, after: brief(after), samePlace: home(after), indicatorAfter: after.indicator, outcome,
-      wayBack: !forward || !backward ? "not needed" : { tab: forward.reached ? forward.stops.length : null, shiftTab: backward.reached ? backward.stops.length : null, firstStops: { tab: brief(forward.stops[0]!), shiftTab: brief(backward.stops[0]!) } },
-    });
-    await session.close();
+    if (name === "end year, everything typed") await picture(one.session.page, info, "editor-after-escape");
+    if (one.seen.samePlace) { record(info, { ...one.seen, wayBack: "not needed" }); await one.session.close(); return; }
+    const forward = await one.hand.until(home, "Tab", 30);
+    await one.session.close();
+    // The other direction starts from a reset of its own, so neither count depends on what the other one left behind.
+    const two = await escaped();
+    precondition(JSON.stringify([two.seen, two.typed]) === JSON.stringify([one.seen, one.typed]), "both directions start from the same state");
+    const backward = await two.hand.until(home, "Shift+Tab", 30);
+    await two.session.close();
+    const way = (w: typeof forward) => (w.reached ? w.stops.length : null);
+    record(info, { ...one.seen, wayBack: { startedFrom: "a reset for each direction", tab: way(forward), shiftTab: way(backward), firstStops: { tab: brief(forward.stops[0]!), shiftTab: brief(backward.stops[0]!) } } });
   });
+}
 
 test("editor: typing after escape", async ({}, info) => {
   const { session, hand } = await openCv("profile-empty");
   await openEditor(hand);
-  await hand.until(field.employer);
-  await hand.type("Buchhandlung");
+  await put(hand, "employer", "Buchhandlung");
   await hand.press("Escape", fade);
   const before = await values(session);
   await hand.type(" Beispiel");
@@ -86,7 +104,7 @@ test("editor: leaving with cancel after escape, by keyboard", async ({}, info) =
   const { opener } = await openEditor(hand);
   await hand.press("Escape", fade);
   hand.count();
-  const { stops } = await hand.until(isCancel);
+  const { stops } = await hand.reach(isCancel);
   await hand.press("Enter", fade);
   const effort = hand.count();
   const after = await hand.see();
@@ -110,16 +128,16 @@ test("editor: names, states and groups of the fields", async ({}, info) => {
   const { session, hand } = await openCv("profile-empty");
   const { first } = await openEditor(hand);
   const describe = (s: Stop) => ({ element: s.element, role: s.role, name: s.name, description: s.description, states: s.states, within: s.within });
-  const round = async (start: Stop) => [start, ...(await hand.until((s) => s.id === start.id, "Tab", 30)).stops];
+  const round = async (start: Stop) => [start, ...(await hand.reach((s) => s.id === start.id, "Tab", 30)).stops];
   const firstRound = (await round(first)).slice(0, -1);
   const secondRound = (await round(first)).slice(0, -1);
   const markup = await session.page.locator("#erfassen-modal").evaluate((d) => ({
     dialog: { label: d.getAttribute("aria-label"), labelledby: d.getAttribute("aria-labelledby"), title: d.querySelector(".modal-title")?.textContent?.trim(), titleElement: d.querySelector(".modal-title")?.localName },
     hint: d.querySelector(".ba-required-hint")?.textContent?.trim() ?? null,
     fields: [...d.querySelectorAll("input,select,textarea")].map((e) => ({ id: e.id, required: e.hasAttribute("required"), ariaRequired: e.getAttribute("aria-required"), ariaInvalid: e.getAttribute("aria-invalid"), ariaLabel: e.getAttribute("aria-label"), labels: [...((e as HTMLInputElement).labels ?? [])].map((l) => l.textContent?.trim()), placeholder: e.getAttribute("placeholder"), autocomplete: e.getAttribute("autocomplete") })),
-    legends: [...d.querySelectorAll("legend")].map((l) => ({ text: l.textContent?.trim(), after: getComputedStyle(l, "::after").content })),
+    legends: [...d.querySelectorAll("legend")].map((l) => ({ text: l.textContent?.trim(), after: getComputedStyle(l, "::after").content, textsInGroup: [...l.parentElement!.querySelectorAll("legend, label, p")].map((e) => e.textContent!.trim()).filter(Boolean) })),
   }));
-  record(info, { firstRound: firstRound.map(describe), secondRound: secondRound.map(describe), markup, snapshot: await dialogs(session).ariaSnapshot() });
+  record(info, { firstRound: firstRound.map(describe), secondRound: secondRound.map(describe), markup, dialogName: (await hand.look(dialogs(session))).name, snapshot: await dialogs(session).ariaSnapshot() });
   await picture(session.page, info, "editor-open");
   await session.close();
 });
@@ -144,7 +162,7 @@ for (const [name, { given, expectedField }] of Object.entries(cases))
     if (name === "occupation typed but not chosen") await hand.type("Buchhandel Musterberuf", 1100);
     await fill(hand, given);
     const atField = await messages(session);
-    await hand.until(isSave);
+    await hand.reach(isSave);
     const beforeSave = await messages(session);
     const heard = await listen(session.page);
     hand.count();
@@ -154,13 +172,14 @@ for (const [name, { given, expectedField }] of Object.entries(cases))
     const invalid = open ? await session.page.locator("#erfassen-modal").evaluate((d) => [...d.querySelectorAll(".ng-invalid")].map((e) => `${e.localName}${e.id ? `#${e.id}` : ""}`)) : [];
     const shown = open ? await messages(session) : [];
     const groups = open ? await hand.groups() : [];
+    const savedRow = open ? null : await session.page.getByRole("table", { name: "Berufliche Tätigkeiten" }).getByRole("row").nth(1).getByRole("cell").allInnerTexts();
     const target = field[expectedField];
     // From where the focus is after saving to the first field that needs a correction.
-    const way = !open || target(after) ? [] : (await hand.until(target, "Tab", 30)).stops;
-    const back = !open || target(after) ? [] : (await (async () => { await hand.until(isSave, "Tab", 30); return hand.until(target, "Shift+Tab", 30); })()).stops;
+    const way = !open || target(after) ? [] : (await hand.reach(target, "Tab", 30)).stops;
+    const back = !open || target(after) ? [] : (await (async () => { await hand.reach(isSave, "Tab", 30); return hand.reach(target, "Shift+Tab", 30); })()).stops;
     record(info, {
       messagesWhileFilling: atField, messagesBeforeSave: beforeSave, stillOpen: open, after: { stop: brief(after), description: after.description, states: after.states, indicator: after.indicator }, focusStayedOnSave: after.id === save.id,
-      shown, groups, heard: await heard(), invalid, onTheFieldToCorrect: target(after), keysToTheField: { tab: way.length, shiftTabFromSave: back.length },
+      shown, groups, savedRow, heard: await heard(), invalid, onTheFieldToCorrect: target(after), keysToTheField: { tab: way.length, shiftTabFromSave: back.length },
     });
     await picture(session.page, info, `editor-save-${name.replace(/ /g, "-")}`);
     await session.close();
@@ -170,14 +189,15 @@ test("editor: correcting an end before the start until it is saved", async ({}, 
   const { session, hand } = await openCv("profile-empty");
   await openEditor(hand);
   await fill(hand, { occupation: true, fromMonth: "Mai", fromYear: "2024", toMonth: "Juni", toYear: "2023" });
-  await hand.until(isSave);
+  await hand.reach(isSave);
   await hand.press("Enter", fade);
   hand.count();
-  const { stops } = await hand.until(field.toYear, "Tab", 30);
+  const { stops } = await hand.reach(field.toYear, "Tab", 30);
   await hand.page.keyboard.press("ControlOrMeta+a");
   await hand.type("2025", 200);
+  precondition(await held(hand) === "2025", "the corrected year is in the field");
   const whileTyping = await messages(session);
-  await hand.until(isSave);
+  await hand.reach(isSave);
   const beforeSaving = await messages(session);
   await hand.press("Enter", fade + 300);
   record(info, { stops: stops.map(brief), effort: hand.count(), plus: "one shortcut to select the wrong year", whileTyping, beforeSaving, open: await dialogs(session).count(), focus: brief(await hand.see()) });
@@ -186,8 +206,8 @@ test("editor: correcting an end before the start until it is saved", async ({}, 
 
 // Leaving with something typed. Cancelling on purpose and losing data by accident are different things, so each exit is separate.
 const exits: Record<string, (hand: Hand, session: Awaited<ReturnType<typeof openCv>>["session"]) => Promise<unknown>> = {
-  "cancel button": async (h) => { await h.until(isCancel); await h.press("Enter", fade); },
-  "close button": async (h) => { await h.until(isClose); await h.press("Enter", fade); },
+  "cancel button": async (h) => { await h.reach(isCancel); await h.press("Enter", fade); },
+  "close button": async (h) => { await h.reach(isClose); await h.press("Enter", fade); },
   "click beside the dialog": async (_, s) => { await s.page.mouse.click(8, 430); await s.page.waitForTimeout(fade); },
   "browser reload": async (_, s) => { await s.page.reload().catch(() => undefined); await s.page.waitForTimeout(fade * 4); },
 };
@@ -277,7 +297,7 @@ test("editor: an entry from page start to saved draft with the keyboard only", a
   const toEditor = hand.count();
   await fill(hand, { occupation: true, employer: "Buchhandlung Beispiel", fromMonth: "Mai", fromYear: "2024", toMonth: "Juni", toYear: "2025" });
   const filled = await values(session);
-  await hand.until(isSave);
+  await hand.reach(isSave);
   const heard = await listen(session.page);
   await hand.press("Enter", fade + 500);
   const inEditor = hand.count();
@@ -296,31 +316,33 @@ test("editor: changing and deleting a draft", async ({}, info) => {
   const { session, hand } = await openCv("profile-empty");
   await openEditor(hand);
   await fill(hand, { occupation: true, fromMonth: "Mai", fromYear: "2024", toMonth: "Juni", toYear: "2025" });
-  await hand.until(isSave);
+  await hand.reach(isSave);
   await hand.press("Enter", fade + 500);
-  const edit = await hand.until((s) => s.name.startsWith("Eintrag bearbeiten"), "Shift+Tab", 12);
+  precondition(await dialogs(session).count() === 0, "the draft is saved and the editor closed");
+  const edit = await hand.reach((s) => s.name.startsWith("Eintrag bearbeiten"), "Shift+Tab", 12);
   const editor = await hand.press("Enter", fade + 400);
   const editorDialog = await dialogs(session).ariaSnapshot().then((t) => t.split("\n").slice(0, 6));
-  await hand.until(isSave);
+  await hand.reach(isSave);
   const afterEdit = await hand.press("Enter", fade + 800);
-  const remove = edit.reached ? await hand.until((s) => s.name.startsWith("Eintrag löschen"), "Shift+Tab", 60) : null;
+  const remove = await hand.reach((s) => s.name.startsWith("Eintrag löschen"), "Shift+Tab", 60);
   const heard = await listen(session.page);
   const pressed = await hand.press("Enter", fade + 800);
   const asked = await dialogs(session).count();
   const question = asked ? await dialogs(session).ariaSnapshot() : null;
   const relation = asked ? await dialogs(session).evaluate((d) => ({ label: d.getAttribute("aria-label"), labelledby: d.getAttribute("aria-labelledby"), describedby: d.getAttribute("aria-describedby"), focusDescription: document.activeElement?.getAttribute("aria-describedby") ?? null })) : null;
   await picture(session.page, info, "cv-delete-question");
-  const yes = await hand.until((s) => s.role === "button" && s.name === "Ja", "Tab", 6);
+  const dialogName = asked ? (await hand.look(dialogs(session))).name : null;
+  await hand.reach((s) => s.role === "button" && s.name === "Ja", "Tab", 6);
   const texts = await heard();
-  const confirmed = yes.reached ? await hand.press("Enter", fade + 900) : null;
+  const confirmed = await hand.press("Enter", fade + 900);
   const rows = await session.page.getByRole("table", { name: "Berufliche Tätigkeiten" }).getByRole("row").count();
   await picture(session.page, info, "cv-draft-deleted");
   const afterwards = [];
   for (let i = 0; i < 3; i++) afterwards.push(brief(await hand.press("Tab")));
   record(info, {
-    edit: edit.stops.map(brief), editorFirstFocus: brief(editor), editorDialog, afterEdit: brief(afterEdit), sameElementAsEdit: afterEdit.id === edit.reached?.id,
-    remove: remove?.reached ? brief(remove.reached) : null, afterDeletePressed: brief(pressed), dialog: question, relation,
-    confirmed: confirmed && { focus: brief(confirmed), element: confirmed.element, inView: confirmed.inView }, rowsLeft: rows - 1, heardBeforeConfirming: texts, heard: await heard(), nextStops: afterwards,
+    edit: edit.stops.map(brief), editorFirstFocus: brief(editor), editorDialog, afterEdit: brief(afterEdit), sameElementAsEdit: afterEdit.id === edit.reached.id,
+    remove: brief(remove.reached), afterDeletePressed: brief(pressed), dialog: question, dialogName, relation,
+    confirmed: { focus: brief(confirmed), element: confirmed.element, inView: confirmed.inView }, rowsLeft: rows - 1, heardBeforeConfirming: texts, heard: await heard(), nextStops: afterwards,
   });
   await session.close();
 });

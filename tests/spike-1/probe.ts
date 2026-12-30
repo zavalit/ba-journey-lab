@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { captureOf, openSession, settled, type Experience, type Session, type Zoom } from "@ba-lab/local-runtime";
 import type { TestInfo } from "@playwright/test";
-import type { CDPSession, Page } from "playwright-core";
+import type { CDPSession, Locator, Page } from "playwright-core";
 
 /** A reduced viewport and real page zoom are different settings, so each has a name of its own in the records. */
 export type Setting = Readonly<{ name: string; viewport?: Readonly<{ width: number; height: number }>; zoom?: Zoom }>;
@@ -25,6 +25,8 @@ export type Stop = Readonly<{
   /** Number given to this very element when it was first seen in this session. Equal numbers mean the same element. */
   id: number;
   role: string; name: string; description: string; states: Readonly<Record<string, unknown>>; element: string;
+  /** What is rendered as text inside the element, to compare with its name. */
+  text: string;
   /** Enclosing groups from the inside out: fieldset legends, dialogs, landmarks. */
   within: readonly string[];
   /** The option a composite widget points to while it keeps the focus itself. */
@@ -59,7 +61,7 @@ function inspect(this: Element) {
   const inView = r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
   const over = points.find((p) => p && !related(p));
   return {
-    element: this.localName + (this.id ? `#${this.id}` : ""), within, active: pointed ? clean(root.getElementById(pointed)?.textContent) || `(missing: ${pointed})` : null,
+    element: this.localName + (this.id ? `#${this.id}` : ""), text: clean((this as HTMLElement).innerText), within, active: pointed ? clean(root.getElementById(pointed)?.textContent) || `(missing: ${pointed})` : null,
     indicator: [style.outlineStyle !== "none" && style.outlineWidth !== "0px" ? `outline ${style.outlineWidth} ${style.outlineStyle} ${style.outlineColor}` : "", style.boxShadow !== "none" ? `shadow ${style.boxShadow}` : ""].filter(Boolean).join("; ") || "none on the element itself",
     box: [r.x, r.y, r.width, r.height].map(Math.round) as [number, number, number, number], inView,
     covered: inView ? `${points.filter((p) => p && !related(p)).length}/5${over ? ` by ${over.localName}${over.id ? `#${over.id}` : ""}` : ""}` : "outside the view",
@@ -83,8 +85,21 @@ export class Hand {
   /** Counts from here. Returns what was counted before. */
   count(): Effort { const before = this.#effort; this.#effort = {}; return before; }
 
+  /** The element with the focus. */
   async see(): Promise<Stop> {
-    const { result } = await this.#cdp.send("Runtime.evaluate", { expression: findActive });
+    const { node, ...seen } = await this.#read(findActive);
+    if (!this.#ids.has(node)) this.#ids.set(node, this.#ids.size + 1);
+    return { id: this.#ids.get(node)!, ...seen };
+  }
+  /** Any element, read in the same way as the focus. Everything that states a name takes it from here, so that records and pictures cannot differ in method. */
+  async look(at: Locator): Promise<Omit<Stop, "id">> {
+    await at.evaluate((e) => { (globalThis as unknown as { labLook?: Element }).labLook = e; });
+    const { node: _, ...seen } = await this.#read("labLook");
+    await this.page.evaluate(() => { delete (globalThis as unknown as { labLook?: Element }).labLook; });
+    return seen;
+  }
+  async #read(expression: string): Promise<Omit<Stop, "id"> & { node: number }> {
+    const { result } = await this.#cdp.send("Runtime.evaluate", { expression });
     const objectId = result.objectId!;
     const [{ node }, { nodes }, { result: seen }] = await Promise.all([
       this.#cdp.send("DOM.describeNode", { objectId }),
@@ -92,11 +107,10 @@ export class Hand {
       this.#cdp.send("Runtime.callFunctionOn", { objectId, functionDeclaration: inspect.toString(), returnByValue: true }),
     ]);
     await this.#cdp.send("Runtime.releaseObject", { objectId });
-    if (!this.#ids.has(node.backendNodeId)) this.#ids.set(node.backendNodeId, this.#ids.size + 1);
     const ax = nodes[0];
     const kept = new Set(["expanded", "pressed", "checked", "selected", "disabled", "modal", "hasPopup", "invalid", "required"]);
     return {
-      id: this.#ids.get(node.backendNodeId)!, role: String(ax?.role?.value ?? "none"), name: String(ax?.name?.value ?? ""), description: String(ax?.description?.value ?? ""),
+      node: node.backendNodeId, role: String(ax?.role?.value ?? "none"), name: String(ax?.name?.value ?? ""), description: String(ax?.description?.value ?? ""),
       states: Object.fromEntries((ax?.properties ?? []).filter((p) => kept.has(p.name)).map((p) => [p.name, p.value.value])),
       ...(seen.value as Omit<Stop, "id" | "role" | "name" | "description" | "states">),
     };
@@ -140,7 +154,13 @@ export class Hand {
     for (let i = 0; i < times; i++) { await this.press(key); stops.push(await this.steady()); }
     return stops;
   }
-  /** Presses one key until the wanted element has the focus. Returns every stop, or null as the last one if it was not reached. */
+  /** Like `until`, for a place the probe has to be in before it can observe anything. Not getting there ends the probe instead of leaving a record of something else. */
+  async reach(found: (s: Stop) => boolean, key = "Tab", limit = 80): Promise<{ stops: Stop[]; reached: Stop }> {
+    const { stops, reached } = await this.until(found, key, limit);
+    if (!reached) throw new Error(`Precondition: not reached with ${limit} x ${key}. Last stop: ${stops.at(-1) ? brief(stops.at(-1)!) : "none"}`);
+    return { stops, reached };
+  }
+  /** Presses one key until the wanted element has the focus. Whether it is reached is part of the observation, so null is a result. */
   async until(found: (s: Stop) => boolean, key = "Tab", limit = 80): Promise<{ stops: Stop[]; reached: Stop | null }> {
     const stops: Stop[] = [];
     while (stops.length < limit) {
@@ -151,6 +171,9 @@ export class Hand {
     return { stops, reached: null };
   }
 }
+
+/** Ends a probe whose starting condition does not hold. */
+export function precondition(holds: boolean, what: string): asserts holds { if (!holds) throw new Error(`Precondition: ${what}`); }
 
 /** Short form of a stop for long paths. */
 export const brief = (s: Stop): string => `#${s.id} ${s.role} "${s.name}"${s.within.length ? ` in ${s.within[0]}` : ""}`;

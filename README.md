@@ -33,7 +33,7 @@ pnpm dev:signed-in                           # opens a window; close it to end
 | `pnpm test` | Unit tests with samples owned by this project |
 | `pnpm test:smoke` | Interaction checks, each run twice from a reset and compared |
 | `pnpm investigate` | Investigation probes in `tests/spike-1`, each run twice from a reset. They record what happens and judge nothing. Takes about three minutes. `pnpm investigate -- public` runs one file and replaces only its records. |
-| `pnpm investigate:report` | Checks `.private/reports/spike-1/findings.json` against the records of the last full run and writes a German report next to it |
+| `pnpm investigate:report` | Checks `.private/reports/spike-1/findings.json` and its pictures against the records of the last full run and writes a German report next to it. Refuses if anything does not match. |
 | `pnpm dev:signed-in -- --fixture profile-empty` | A01 with another starting condition: `profile-populated` (default), `profile-empty`, `profile-long-content`, `profile-incomplete` |
 | `pnpm dev:public` | P01 |
 | `pnpm capture:sanitize -- <raw.har> <id> --page <url>` | Turns a recording into a reviewed capture |

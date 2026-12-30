@@ -20,7 +20,7 @@ for (const fixture of ["profile-populated", "profile-empty", "profile-incomplete
     const { stops, reached } = await hand.until((s) => s.name === link);
     const place = await session.page.getByRole("link", { name: link }).evaluate((e) => ({ top: Math.round(e.getBoundingClientRect().top + scrollY), pageHeight: document.documentElement.scrollHeight, window: innerHeight }));
     const ways = await bypass(session.page);
-    record(info, { start: brief(start), presses: reached ? stops.length : null, stops: stops.map(brief), place, ways, headingsBefore: ways.headings.findIndex((h) => /Kompetenzen und Wunschstelle|Kontakt$/.test(h)), sortButtons: stops.filter(isSort).length });
+    record(info, { start: brief(start), presses: reached ? stops.length : null, stops: stops.map(brief), nameAndText: stops.map((s) => [s.name, s.text]), place, ways, headingsBefore: ways.headings.findIndex((h) => /Kompetenzen und Wunschstelle|Kontakt$/.test(h)), sortButtons: stops.filter(isSort).length });
     if (fixture === "profile-populated") await picture(session.page, info, "profile-populated", true);
     await session.close();
   });
@@ -53,7 +53,7 @@ test("profile: sorting dialog by keyboard", async ({}, info) => {
   await session.page.waitForTimeout(sectionCheck);
   const hand = await Hand.on(session);
   const dialog = session.page.getByRole("dialog").filter({ visible: true });
-  const opener = (await hand.until(isSort)).reached!;
+  const opener = (await hand.reach(isSort)).reached;
   const opened = await hand.press("Enter", 600);
   await picture(session.page, info, "profile-sorting");
   const stops = [];
@@ -63,7 +63,7 @@ test("profile: sorting dialog by keyboard", async ({}, info) => {
   exits["escape"] = { open: await dialog.count(), focus: brief(escaped), sameElement: escaped.id === opener.id };
   for (const name of ["Abbrechen", "Schließen"]) {
     await hand.press("Enter", 600);
-    await hand.until((s) => s.name === name, "Tab", 12);
+    await hand.reach((s) => s.name === name, "Tab", 12);
     const after = await hand.press("Enter", 600);
     exits[name] = { open: await dialog.count(), focus: brief(after), sameElement: after.id === opener.id };
   }
