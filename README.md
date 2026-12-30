@@ -1,0 +1,52 @@
+# BA journey lab
+
+A workspace that runs original frontend files of the Bundesagentur für Arbeit (BA) on this machine, without any network and with a fictional person. It exists so that two journeys can be studied repeatedly without touching the real service.
+
+This is an independent project. It is not affiliated with or endorsed by the BA.
+
+**No BA files are included.** They have to be recorded by each user, for their own use, and live in `.private/`, which git ignores. Do not commit, publish or share them. Nothing here is a replica of the BA website: without a recording, a path is reported as missing, and the tests that need it are skipped. [docs/capture-guide.md](docs/capture-guide.md) explains how to record.
+
+The status below is that of the recordings used during development.
+
+| Path | Status |
+| --- | --- |
+| A01 signed-in: profile page | Runs. No comparison with the real page is documented here. |
+| A01 signed-in: CV page and work-experience editor | Runs, including validation, cancelling and saving a fictional entry. Opening, Escape and cancelling confirmed on the real page. |
+| P01 public: registration without an activation code | Runs up to the registration entry. Opening, closing and the next keyboard stop confirmed on the real page. |
+
+[docs/handoff.md](docs/handoff.md) says what may and may not be concluded from this.
+
+## Start
+
+Requires macOS, Node 22.18 or later in the 22 line, and pnpm 10.30.2.
+
+```sh
+pnpm install
+pnpm exec playwright-core install chromium   # once, if this Chromium is not installed yet
+pnpm isolation:check
+pnpm dev:signed-in                           # opens a window; close it to end
+```
+
+| Command | What it does |
+| --- | --- |
+| `pnpm check` | Type check and workspace contracts: private files invisible to git, package boundaries, pinned versions |
+| `pnpm test` | Unit tests with samples owned by this project |
+| `pnpm test:smoke` | Interaction checks, each run twice from a reset and compared |
+| `pnpm dev:signed-in -- --fixture profile-empty` | A01 with another starting condition: `profile-populated` (default), `profile-empty`, `profile-long-content`, `profile-incomplete` |
+| `pnpm dev:public` | P01 |
+| `pnpm capture:sanitize -- <raw.har> <id> --page <url>` | Turns a recording into a reviewed capture |
+| `pnpm capture:inspect -- .private/captures/<id>` | Lists what a capture holds and lacks (`--all` for every file) |
+| `pnpm compare:reference -- <copied-page.html>` | Compares the local A01 page with markup copied from the real one. The report stays in `.private/`. |
+
+## How it works
+
+- **Isolation.** The launcher runs Node and Chromium inside the macOS sandbox with all connections denied, including to this machine. Before a browser starts, the process proves that two targets which answer outside the sandbox are refused inside it. Otherwise nothing opens. `sandbox-exec` is marked deprecated by Apple but works on macOS 26.6.
+- **Serving.** There is no local server. Playwright answers each request from the capture under its original `https://` address, so BA files stay byte-identical and no ordinary browser can open them by accident.
+- **Sign-in.** The fixture writes the session that BA's own login code looks for, before the page exists. The token is unsigned and worthless elsewhere.
+- **Reset.** Every start uses a new browser profile and new fixture data.
+
+Packages: `capture` (sanitize, store, inventory), `fixtures` (fictional data), `local-runtime` (isolation, routing, observation). Apps define one journey each. `tools/` holds root commands that need both.
+
+## Licence
+
+The code and documents of this project are under the [MIT licence](LICENSE). It does not cover anything that belongs to the BA or to others, such as recorded files, names, texts and service addresses quoted here.

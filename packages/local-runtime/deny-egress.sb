@@ -1,0 +1,9 @@
+(version 1)
+(allow default)
+; Nothing in this process tree may open a connection, loopback included.
+; The browser is driven over a pipe, so it needs no socket of its own.
+(deny network-outbound)
+(deny network-inbound)
+(deny network-bind)
+; Chromium guards its disposable profile directory with a socket file. It never leaves the disk.
+(allow network-bind (local unix-socket))

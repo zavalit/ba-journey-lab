@@ -1,0 +1,9 @@
+{
+  "name": "@ba-lab/signed-in-experience",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": { ".": "./src/experience.ts" },
+  "dependencies": { "@ba-lab/fixtures": "workspace:*", "@ba-lab/local-runtime": "workspace:*" }
+}
