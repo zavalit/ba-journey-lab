@@ -16,11 +16,16 @@ type Finding = Readonly<{
   /** "none" belongs to entries that describe no problem. */
   severity: keyof typeof severities; evidenceStatus: EvidenceStatus; criteriaForReview: readonly string[]; manualReviewPending: boolean;
   occurrences: readonly Occurrence[]; nextVerification: string; remediationIdea?: string;
+  /** Where the behaviour comes from. Every quote has to be found in the named captured file. Needed for every entry that may be a problem. */
+  origin?: Readonly<{ kind: keyof typeof origins; explanation: string; code: readonly Readonly<{ capture: string; file: string; quote: string }>[] }>;
+  /** Shown in the report itself, so each one needs a text alternative. */
+  pictures?: readonly Readonly<{ file: string; alt: string; caption: string }>[];
 }>;
 type About = Readonly<{ title: string; summary: readonly string[]; questions: readonly string[]; method: readonly string[]; limits: readonly string[]; references: readonly Readonly<{ label: string; url: string }>[] }>;
 
 const groups = { "focus-keyboard": "Fokus und Tastatur", semantics: "Semantik", "forms-recovery": "Formular und Korrektur", "visual-presentation": "Darstellung", "information-navigation": "Information und Navigation" };
 const severities = { blocker: "blockierend", major: "schwer", moderate: "mittel", minor: "gering", unknown: "offen", none: "keine" };
+const origins = { "shipped-code": "Original-Code der BA", "assumed-data": "Original-Anzeige, angenommene Serverantwort", unsettled: "nicht geklärt" };
 /** In the order of the report. */
 const sections: Readonly<Record<EvidenceStatus, Readonly<{ heading: string; label: string; note: string; short?: true }>>> = {
   "source-confirmed": { heading: "An der echten Seite bestätigt", label: "an der echten Seite bestätigt", note: "Genau dieses Verhalten wurde von einer Person einmal auf der echten Seite gesehen. Alles Weitere in der Beschreibung stammt aus der lokalen Untersuchung und ist so gekennzeichnet." },
@@ -40,6 +45,14 @@ const read = (name: string): unknown => {
 const run = read("run.json") as Readonly<{ startedAt: string; filter: readonly string[]; revision: string; system: string; node: string; playwright: string; axe: string; captures: readonly Readonly<{ captures: readonly string[]; capturedOn: string | null }>[] }>;
 const repeatability = read("repeatability.json") as Readonly<{ records: number; identical: number; varying: readonly string[] }>;
 const { about, findings } = read("findings.json") as Readonly<{ about: About; findings: readonly Finding[] }>;
+
+/** Contents of every captured file with this name. */
+const captured = (capture: string, file: string): string[] => {
+  const base = path.join(directory, "../../captures", capture);
+  if (!existsSync(path.join(base, "manifest.json"))) return [];
+  const { assets } = JSON.parse(readFileSync(path.join(base, "manifest.json"), "utf8")) as { assets: readonly { url: string; path: string }[] };
+  return assets.filter((a) => a.url.endsWith(file)).map((a) => readFileSync(path.join(base, a.path), "utf8"));
+};
 
 // Validation. A finding without a record from both runs is a claim, and claims do not go into the report.
 const problems: string[] = [];
@@ -63,6 +76,15 @@ for (const f of findings) {
   if (harmless !== (f.severity === "none")) wrong("severity none belongs to entries without a problem, and only to them");
   if (f.occurrences.length === 0 && f.evidenceStatus !== "environment-gap") wrong("no occurrence");
   if (f.evidenceStatus === "source-confirmed" && !f.occurrences.some((o) => text(o.sourceReference))) wrong("source-confirmed without a source reference");
+  if (!harmless) {
+    if (!f.origin || !Object.hasOwn(origins, f.origin.kind) || !text(f.origin.explanation)) wrong("origin is missing or incomplete");
+    else if (f.origin.kind === "shipped-code" && f.origin.code.length === 0) wrong("shipped-code without a quote");
+  }
+  for (const { capture, file, quote } of f.origin?.code ?? []) if (!captured(capture, file).some((t) => t.includes(quote))) wrong(`quote not found in ${capture}, ${file}: ${quote.slice(0, 60)}`);
+  for (const p of f.pictures ?? []) {
+    if (!text(p.alt) || !text(p.caption)) wrong(`picture ${p.file} needs a text alternative and a caption`);
+    if (!existsSync(path.join(directory, p.file))) wrong(`picture ${p.file} does not exist`);
+  }
   for (const [i, o] of f.occurrences.entries()) {
     const at = (what: string) => wrong(`occurrence ${i + 1}: ${what}`);
     for (const key of ["state", "fixture", "browser", "viewport", "inputMethod", "repeats"] as const) if (!text(o[key])) at(`${key} is empty`);
@@ -72,8 +94,8 @@ for (const f of findings) {
     if (!list(o.steps) || o.steps.length === 0) at("no steps");
     if (!list(o.artifactIds) || o.artifactIds.length === 0) at("no artifact");
     for (const a of o.artifactIds) {
-      const needed = a.startsWith("screens/") ? [a] : [`observations/0/${a}.json`, `observations/1/${a}.json`];
-      for (const n of needed) if (!existsSync(path.join(directory, n))) at(`${n} does not exist`);
+      if (a.endsWith(".png")) { at(`${a} belongs into pictures, where the report shows it`); continue; }
+      for (const n of [`observations/0/${a}.json`, `observations/1/${a}.json`]) if (!existsSync(path.join(directory, n))) at(`${n} does not exist`);
       if (repeatability.varying.includes(`${a}.json`) && !text(o.limitation)) at(`${a} differed between the two runs, which needs a limitation`);
     }
   }
@@ -101,11 +123,20 @@ const evidence = (f: Finding) => f.occurrences.length === 0 ? "" : `<details><su
     ...(o.sourceReference ? [["Echte Seite", prose(o.sourceReference, f.id)] as const] : []), ...(o.limitation ? [["Einschränkung", prose(o.limitation, f.id)] as const] : []),
     ["Protokolle", o.artifactIds.map((a) => `<code>${escape(a)}</code>`).join(", ")]])}`).join("")}</details>`;
 
+/** Pictures are part of the file, so that the report stays one file. Width and height keep the page from jumping. */
+const figures = (f: Finding) => (f.pictures ?? []).map((p) => {
+  const data = readFileSync(path.join(directory, p.file));
+  return `<figure><img src="data:image/png;base64,${data.toString("base64")}" width="${data.readUInt32BE(16)}" height="${data.readUInt32BE(20)}" alt="${escape(p.alt)}"><figcaption>${prose(p.caption, f.id)}</figcaption></figure>`;
+}).join("");
+const origin = (f: Finding) => !f.origin ? "" : `<h4>Woher kommt das?</h4><p><strong>${origins[f.origin.kind]}.</strong> ${prose(f.origin.explanation, f.id)}</p>${f.origin.code.length ? `<details><summary>Stelle im aufgezeichneten Code<span class="sr"> zu ${f.id}</span></summary>${f.origin.code.map((c) => `<p>${escape(c.file)}</p><pre tabindex="0"><code>${escape(c.quote)}</code></pre>`).join("")}</details>` : ""}`;
+
 const card = (f: Finding) => `
 <article id="${f.id}" aria-labelledby="t-${f.id}">
   <h3 id="t-${f.id}"><span class="id">${f.id}</span> ${escape(f.title)}</h3>
   <p class="meta">Schwere: <strong>${severities[f.severity]}</strong> · Beleg: <strong>${sections[f.evidenceStatus].label}</strong> · ${groups[f.group]}</p>
   ${rows([["Aufgabe", prose(f.task, f.id)], ["Beobachtet", prose(f.observed, f.id)], ["Erwartet", prose(f.expected, f.id)], ["Folge", prose(f.userImpact, f.id)]])}
+  ${figures(f)}
+  ${origin(f)}
   <h4>Kürzester Weg zum Nachstellen</h4>${items(f.occurrences[0]!.steps, "ol", f.id)}
   ${rows([["Zu prüfen gegen", f.criteriaForReview.length ? f.criteriaForReview.map((c) => prose(c, f.id)).join("; ") : "kein Kriterium, Frage der Gebrauchstauglichkeit"], ["Nächste Prüfung", prose(f.nextVerification, f.id)], ...(f.remediationIdea ? [["Vorschlag", prose(f.remediationIdea, f.id)] as const] : [])])}
   ${f.manualReviewPending ? "<p class=\"meta\">Die fachliche Prüfung von Hand steht noch aus.</p>" : ""}
@@ -115,6 +146,7 @@ const line = (f: Finding) => `
 <article id="${f.id}" aria-labelledby="t-${f.id}" class="short">
   <h3 id="t-${f.id}"><span class="id">${f.id}</span> ${escape(f.title)}</h3>
   <p>${prose(f.observed, f.id)}</p>
+  ${figures(f)}
   ${evidence(f)}
 </article>`;
 
@@ -145,7 +177,8 @@ dl { margin: .5rem 0; } dl > div { margin: .5rem 0; } dt { font-weight: 600; } d
 @media (min-width: 40rem) { dl > div { display: grid; grid-template-columns: 9.5rem 1fr; gap: 1rem; } }
 ol, ul { padding-left: 1.4rem; margin: .25rem 0 .75rem; } li { margin: .25rem 0; }
 details { margin-top: .75rem; } summary { cursor: pointer; color: var(--link); padding: .25rem 0; } details[open] { background: var(--soft); padding: .25rem 1rem 1rem; }
-code { font-size: .88em; overflow-wrap: anywhere; }
+code { font-size: .88em; overflow-wrap: anywhere; } pre { white-space: pre-wrap; margin: .25rem 0 1rem; }
+figure { margin: 1.25rem 0; } img { max-width: 100%; height: auto; border: 1px solid var(--line); } figcaption { color: var(--quiet); }
 .narrow { display: none; }
 table { border-collapse: collapse; width: 100%; margin: 1rem 0; } caption { text-align: left; font-weight: 600; padding-bottom: .5rem; } th, td { text-align: left; vertical-align: top; padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--line); }
 @media (max-width: 40rem) { table, tbody, tr, td, th[scope=row] { display: block; } thead { position: absolute; clip-path: inset(50%); } tr { border-bottom: 1px solid var(--line); padding: .5rem 0; } th, td { border: 0; padding: .1rem 0; } .narrow { display: inline; } }
@@ -161,8 +194,8 @@ table { border-collapse: collapse; width: 100%; margin: 1rem 0; } caption { text
 <main id="inhalt" tabindex="-1">
 <section aria-labelledby="kurz"><h2 id="kurz">Kurzfassung</h2>
 ${about.summary.map((p) => `<p>${prose(p)}</p>`).join("\n")}
-<table role="table"><caption>Alle Punkte mit möglichem Handlungsbedarf</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Befund</th><th scope="col" role="columnheader">Schwere</th><th scope="col" role="columnheader">Beleg</th></tr></thead>
-<tbody role="rowgroup">${leading.map((f) => `<tr role="row"><th scope="row" role="rowheader"><a href="#${f.id}">${f.id}</a> ${escape(f.title)}</th><td role="cell"><span class="narrow">Schwere: </span>${severities[f.severity]}</td><td role="cell"><span class="narrow">Beleg: </span>${sections[f.evidenceStatus].label}</td></tr>`).join("")}</tbody></table>
+<table role="table"><caption>Alle Punkte mit möglichem Handlungsbedarf</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Befund</th><th scope="col" role="columnheader">Schwere</th><th scope="col" role="columnheader">Beleg</th><th scope="col" role="columnheader">Ursache</th></tr></thead>
+<tbody role="rowgroup">${leading.map((f) => `<tr role="row"><th scope="row" role="rowheader"><a href="#${f.id}">${f.id}</a> ${escape(f.title)}</th><td role="cell"><span class="narrow">Schwere: </span>${severities[f.severity]}</td><td role="cell"><span class="narrow">Beleg: </span>${sections[f.evidenceStatus].label}</td><td role="cell"><span class="narrow">Ursache: </span>${origins[f.origin!.kind]}</td></tr>`).join("")}</tbody></table>
 ${about.questions.length ? `<h3>Fragen an das UAC</h3>${items(about.questions)}` : ""}
 </section>
 <nav aria-labelledby="toc"><h2 id="toc">Inhalt</h2><ul>${present.map((s) => `<li><a href="#s-${s}">${sections[s].heading}</a> (${of(s).length})</li>`).join("")}<li><a href="#methode">Vorgehen und Grenzen</a></li><li><a href="#quellen">Quellen</a></li></ul></nav>

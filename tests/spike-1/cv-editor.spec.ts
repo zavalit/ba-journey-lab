@@ -55,6 +55,8 @@ for (const [name, { reach }] of Object.entries(conditions))
     const listOpen = await session.page.locator("[role=listbox]").count();
     hand.count();
     const after = await hand.press("Escape", fade);
+    // Taken here, because the way back below moves the focus again.
+    if (name === "end year, everything typed") await picture(session.page, info, "editor-after-escape");
     const outcome = { open: await dialogs(session).count(), listOpen: await session.page.locator("[role=listbox]").count(), valuesKept: JSON.stringify(await values(session)) === JSON.stringify(typed) };
     // The shortest way back is one of the two directions. Each one starts from the same condition, so Escape is pressed again.
     const forward = home(after) ? null : await hand.until(home, "Tab", 30);
@@ -64,7 +66,6 @@ for (const [name, { reach }] of Object.entries(conditions))
       before: brief(before), listOpenBefore: listOpen, after: brief(after), samePlace: home(after), indicatorAfter: after.indicator, outcome,
       wayBack: !forward || !backward ? "not needed" : { tab: forward.reached ? forward.stops.length : null, shiftTab: backward.reached ? backward.stops.length : null, firstStops: { tab: brief(forward.stops[0]!), shiftTab: brief(backward.stops[0]!) } },
     });
-    if (name === "end year, everything typed") await picture(session.page, info, "editor-after-escape");
     await session.close();
   });
 
