@@ -19,6 +19,14 @@ export function assetPath(url: URL): string {
   return path.posix.join("assets", url.host.replace(":", "_"), ...segments);
 }
 
+/** Where an answer is stored that may share its address with others. The content names it, so no address can lead astray. */
+export function contentPath(url: URL, sha256: string): string {
+  const [, stem = "", ending = ""] = /([^/]*?)(\.[a-z0-9]{2,5})?$/i.exec(url.pathname) ?? [];
+  const readable = stem.replace(/%[0-9a-f]{2}/gi, "").replace(/[^\w-]+/g, "").slice(0, 40);
+  // On most Macs and on Windows, names that differ in their case only are the same file.
+  return `assets/${sha256.slice(0, 16)}${readable && `-${readable}`}${ending}`.toLowerCase();
+}
+
 /** Resolves a stored path and proves that it stays inside the capture. */
 export function within(root: string, relative: string): string {
   const full = path.resolve(root, relative);

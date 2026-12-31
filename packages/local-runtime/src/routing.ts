@@ -1,6 +1,7 @@
 import type { Asset, Capture } from "@ba-lab/capture";
 import { maskPath } from "@ba-lab/capture";
 import { answerFor, type ApiAnswer, type ApiRequest, type Route } from "@ba-lab/fixtures";
+import { replayOf, type Replay } from "./replay.ts";
 
 /** Local addresses that write a signed-in state before the original page exists. */
 export const seedPath = "/__ba-lab-seed";
@@ -19,10 +20,12 @@ export type Decision =
   | Readonly<{ kind: "api"; answer: ApiAnswer }>
   | Readonly<{ kind: "blocked"; reason: "boundary" | "no-local-answer" }>;
 
-/** Where a request ends. Every request ends inside this process: there is no fourth outcome. */
-export function decide(capture: Capture, routes: readonly Route[], request: ApiRequest, isNavigation: boolean): Decision {
-  const address = request.url.origin + request.url.pathname;
-  const asset = request.method === "GET" ? capture.manifest.assets.find((a) => a.url === address) : undefined;
+/**
+ * Where a request ends. Every request ends inside this process: there is no fourth outcome.
+ * A capture in place of its replay answers as at the beginning of a session.
+ */
+export function decide(source: Capture | Replay, routes: readonly Route[], request: ApiRequest, isNavigation: boolean): Decision {
+  const asset = (typeof source === "function" ? source : replayOf(source))(request);
   if (asset) return { kind: "asset", asset };
   const answer = answerFor(routes, request);
   if (answer) return { kind: "api", answer };

@@ -25,13 +25,15 @@ const isString = (v: unknown): v is string => typeof v === "string";
 const isNumber = (v: unknown): v is number => typeof v === "number";
 
 function headers(value: unknown, where: string): ReadonlyMap<string, string> {
-  const list = at(value, where, Array.isArray);
-  return new Map(
-    list.map((h, i) => {
-      const o = at(h, `${where}[${i}]`, isObject);
-      return [at(o["name"], `${where}[${i}].name`, isString).toLowerCase(), at(o["value"], `${where}[${i}].value`, isString)];
-    }),
-  );
+  const result = new Map<string, string>();
+  at(value, where, Array.isArray).forEach((h, i) => {
+    const o = at(h, `${where}[${i}]`, isObject);
+    const name = at(o["name"], `${where}[${i}].name`, isString).toLowerCase();
+    const text = at(o["value"], `${where}[${i}].value`, isString);
+    // Each cookie comes in a header of its own.
+    result.set(name, name === "set-cookie" && result.has(name) ? `${result.get(name)}\n${text}` : text);
+  });
+  return result;
 }
 
 /** Decodes a HAR. Errors name the position in the file and never quote its content. */

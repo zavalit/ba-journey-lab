@@ -20,7 +20,12 @@ export type Asset = Readonly<{
   headers: Readonly<Record<string, string>>;
   /** Whether the stored bytes have the length the browser reported for the original. */
   sizeMatchesOriginal: boolean;
+  /** The request it answers. Without it, the address answers every GET, whatever the query. */
+  request?: Readonly<{ method: string; query: Query }>;
 }>;
+
+/** The query of a request in its order. `null` stands for a value that may not be written, and fits any. */
+export type Query = readonly (readonly [name: string, value: string | null])[];
 
 export type Endpoint = Readonly<{
   method: string;

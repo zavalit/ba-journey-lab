@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
-import { assetPath, isIdentifier, maskPath } from "./location.ts";
-import { CaptureError, type Asset, type Endpoint, type Excluded, type ExclusionReason, type Manifest, type Shape } from "./model.ts";
+import { assetPath, contentPath, isIdentifier, maskPath } from "./location.ts";
+import { CaptureError, type Asset, type Endpoint, type Excluded, type ExclusionReason, type Manifest, type Query, type Shape } from "./model.ts";
 import { type HarEntry } from "./har.ts";
 import { shapeOf } from "./shape.ts";
 
 export type Sanitized = Readonly<{ manifest: Manifest; files: ReadonlyMap<string, Buffer> }>;
-export type Options = Readonly<{ id: string; page: string; staticHosts: readonly string[]; apiHosts: readonly string[] }>;
+export type Options = Readonly<{ id: string; page: string; staticHosts: readonly string[]; apiHosts: readonly string[];
+  /**
+   * For a recording of somebody who was not signed in: every answer is the site's own and stays as it was, one for each
+   * request. Says which values of a query may be written.
+   */
+  originals?: (url: URL) => Query;
+}>;
 
 const keptHeaders = [
   "content-type", "content-security-policy", "content-security-policy-report-only", "referrer-policy", "permissions-policy",
@@ -51,8 +57,32 @@ export function sanitize(entries: readonly HarEntry[], options: Options): Saniti
   const excluded: Excluded[] = [];
   const exclude = (e: HarEntry, reason: ExclusionReason) => excluded.push({ url: masked(e.url), method: e.method, reason });
 
+  const headersOf = (e: HarEntry, names: readonly string[]) => Object.fromEntries(names.flatMap((n) => (e.responseHeaders.has(n) ? [[n, e.responseHeaders.get(n)!]] : [])));
+  const latest = new Map<string, Asset>();
+  const keepOriginal = (e: HarEntry, query: Query): void => {
+    const body = e.body ?? Buffer.alloc(0);
+    const sha256 = createHash("sha256").update(body).digest("hex");
+    const asset: Asset = {
+      url: bare(e.url), path: contentPath(e.url, sha256), sha256, bytes: body.length, mimeType: e.mimeType, status: e.status,
+      headers: headersOf(e, [...keptHeaders, "location"]), sizeMatchesOriginal: e.size === body.length, request: { method: e.method, query },
+    };
+    const request = JSON.stringify([asset.url, asset.request]);
+    const before = latest.get(request);
+    if (before?.sha256 === sha256 && before.status === asset.status) {
+      exclude(e, "duplicate");
+      return;
+    }
+    latest.set(request, asset);
+    files.set(asset.path, body);
+    assets.push(asset);
+  };
+
   for (const e of entries) {
     if (e.method === "OPTIONS") exclude(e, "preflight");
+    else if (options.originals) {
+      if (e.body === null && e.size > 0) exclude(e, "missing-body");
+      else keepOriginal(e, options.originals(e.url));
+    }
     else if (options.apiHosts.includes(e.url.host) || (options.staticHosts.includes(e.url.host) && !isStatic(e) && isJson(e))) {
       const found = endpoint(e);
       const key = `${found.method} ${found.url} ${found.queryKeys.join()}`;
@@ -71,7 +101,7 @@ export function sanitize(entries: readonly HarEntry[], options: Options): Saniti
         assets.push({
           url: bare(e.url), path, bytes: body.length, mimeType: e.mimeType, status: e.status,
           sha256: createHash("sha256").update(body).digest("hex"),
-          headers: Object.fromEntries(keptHeaders.flatMap((n) => (e.responseHeaders.has(n) ? [[n, e.responseHeaders.get(n)!]] : []))),
+          headers: headersOf(e, keptHeaders),
           sizeMatchesOriginal: e.size === body.length,
         });
       }
@@ -125,7 +155,7 @@ function structuralNames(entries: readonly HarEntry[], apiHosts: readonly string
 export type Leak = Readonly<{ source: string; file: string; severity: "blocking" | "explained" }>;
 
 /** Query parameters that name an application or a page. The frontend ships their values to every visitor. */
-const namingParameters: ReadonlySet<string> = new Set(["iss", "client_id", "scope", "ursprung"]);
+const namingParameters = ["iss", "client_id", "scope"];
 
 /** Files that are the same for every visitor. */
 export const isShared = (file: string): boolean => /\.(js|css|svg|woff2?|png|jpe?g|webp|ico)$/.test(file);
@@ -149,7 +179,51 @@ export type LeakContext = Readonly<{
   publicText?: string;
   /** Nobody was signed in, so what addresses contain belongs to the page. Only valid without `loginTraces`. */
   signedOut?: boolean;
+  /** More query parameters that name an application or a page on this site. */
+  names?: readonly string[];
 }>;
+
+/** A value that a computer made up: a token, a session or a number of a record. Never a word or a name of several words. */
+export const looksRandom = (value: string): boolean =>
+  /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(value) || value.split(/[^\p{L}\p{N}]+/u).some((part) =>
+    /^\d{9,}$/.test(part) || /^(?=.*\d)[0-9a-f]{12,}$/i.test(part) || (part.length >= 10 && (part.match(/\d(?=\p{L})|\p{L}(?=\d)/gu) ?? []).length >= 2) ||
+    (part.length >= 20 && /\d/.test(part) && /[a-z]/.test(part) && /[A-Z]/.test(part)));
+
+const decoded = (value: string): readonly string[] => {
+  try {
+    return [...new Set([value, decodeURIComponent(value)])];
+  } catch {
+    return [value];
+  }
+};
+
+/**
+ * What identifies the session of the browser: each cookie, and what requests carry to prove who they are. A cookie that is an
+ * ordinary word counts only if its name says that it belongs to a session.
+ */
+export function sessionSecrets(entries: readonly HarEntry[]): ReadonlyMap<string, string> {
+  const secrets = new Map<string, string>();
+  const note = (value: string, source: string): void => {
+    for (const v of decoded(value)) if (!secrets.has(v)) secrets.set(v, source);
+  };
+  const cookie = (text: string, source: string): void => {
+    const [, name = "", raw = ""] = /^\s*([^=]*)=(.*?)\s*$/s.exec(text) ?? [];
+    const value = raw.replace(/^"(.*)"$/, "$1");
+    if (looksRandom(value) ? value.length >= 8 : value.length >= 6 && /sess|sid$|auth|token/i.test(name)) note(value, `${source} ${name}`);
+  };
+  entries.forEach((e, i) => {
+    for (const [name, value] of e.requestHeaders) {
+      const source = `entry ${i} header ${name}`;
+      if (name === "cookie") for (const pair of value.split(";")) cookie(pair, source);
+      else if (name === "authorization" || /token|api-key|session/.test(name)) {
+        const credential = value.replace(/^\w+\s+(?=\S{6,}$)/, "");
+        if (credential.length >= 6) note(credential, source);
+      }
+    }
+    for (const line of (e.responseHeaders.get("set-cookie") ?? "").split("\n")) cookie(line.split(";")[0]!, `entry ${i} header set-cookie`);
+  });
+  return secrets;
+}
 
 /**
  * Searches sanitized output for values that only the recorded session knew.
@@ -158,7 +232,7 @@ export type LeakContext = Readonly<{
  * unless the whole recording was made signed out.
  */
 export function findLeaks(
-  entries: readonly HarEntry[], output: ReadonlyMap<string, Buffer>, apiHosts: readonly string[], { publicText = "", signedOut = false }: LeakContext = {},
+  entries: readonly HarEntry[], output: ReadonlyMap<string, Buffer>, apiHosts: readonly string[], { publicText = "", signedOut = false, names: naming = [] }: LeakContext = {},
 ): readonly Leak[] {
   if (signedOut && loginTraces(entries, apiHosts).length > 0) throw new CaptureError("This recording contains traces of a login");
   const secrets = new Map<string, string>();
@@ -177,7 +251,7 @@ export function findLeaks(
       note(addressed, url.hash.slice(1), `${from} fragment`, 6);
       for (const [k, v] of url.searchParams) {
         const source = `${from} query ${k}`;
-        if (namingParameters.has(k) && !isIdentifier(v)) names.add(v);
+        if ((namingParameters.includes(k) || naming.includes(k)) && !isIdentifier(v)) names.add(v);
         else if (/^https?:/.test(v) && URL.canParse(v)) address(new URL(v), source);
         else if (k === "v" && !signedOut) note(values, v, source, 6); // a version marker, expected in scripts only
         else note(addressed, v, source, 6);
@@ -193,7 +267,7 @@ export function findLeaks(
       if (/^(cookie|authorization)$|token/.test(n)) note(secrets, v, `${at} header ${n}`, 6);
       if (n === "x-api-key") note(values, v, `${at} header ${n}`, 6);
     }
-    for (const [n, v] of e.responseHeaders) if (n === "set-cookie") note(secrets, v, `${at} header ${n}`, 6);
+    for (const v of (e.responseHeaders.get("set-cookie") ?? "").split("\n")) note(secrets, v, `${at} header set-cookie`, 6);
     if (!apiHosts.includes(e.url.host) || !e.body || !isJson(e)) return;
     const walk = (v: unknown, p: string): void => {
       if (typeof v === "string") note(values, v, `${at} ${maskPath(e.url.pathname)} ${p}`, 4);
@@ -214,6 +288,8 @@ export function findLeaks(
     else note(values, e.body.toString("utf8"), `${at} body`, 6);
     if (parsed.ok && e.mimeType.startsWith("application/vnd.api+json")) kinds(parsed.value);
   });
+  // One cookie of many may turn up without the others. A key of the application is known to every visitor.
+  for (const [value, source] of sessionSecrets(entries)) if (!source.endsWith("x-api-key")) note(secrets, value, source, 6);
   for (const name of names) {
     secrets.delete(name);
     values.delete(name);

@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CaptureError, assetPath, decodeHar, findLeaks, inventory, loginTraces, mismatches, openCapture, requirePage, sanitize, shapeOf, within, writeCapture } from "../src/index.ts";
+import { CaptureError, assetPath, decodeHar, findLeaks, inventory, loginTraces, looksRandom, mismatches, openCapture, requirePage, sanitize, sessionSecrets, shapeOf, within, writeCapture } from "../src/index.ts";
 
 type Part = { url: string; body?: string; mime?: string; method?: string; status?: number; base64?: boolean; headers?: [string, string][]; size?: number };
 const har = (parts: Part[]): string =>
@@ -119,16 +119,16 @@ test("a value that coincides with an API name is explained, any other value in t
 const inDataFile = (parts: Part[], body: string, publicText = "", signedOut = false) => {
   const entries = decodeHar(har([...parts, { url: "https://app.invalid/config.json", mime: "application/json", body }]));
   const files = new Map([["config.json", Buffer.from(body)]]);
-  return findLeaks(entries, files, options.apiHosts, { publicText, signedOut }).map((l) => `${l.source}: ${l.severity}`);
+  return findLeaks(entries, files, options.apiHosts, { publicText, signedOut, names: ["from-page"] }).map((l) => `${l.source}: ${l.severity}`);
 };
 
 test("parameters that name an application or a page may recur, sign-in values and identifiers may not", () => {
   const login = (query: string): Part[] => [{ url: `https://sso.invalid/auth?${query}` }];
-  for (const query of ["client_id=profile-app", "scope=profile-app", "ursprung=profile-app", "ursprung=profile-app&from=profile-app"])
+  for (const query of ["client_id=profile-app", "scope=profile-app", "from-page=profile-app", "from-page=profile-app&from=profile-app"])
     assert.deepEqual(inDataFile(login(query), "profile-app"), [], query);
   for (const name of ["code", "state", "session_state", "nonce", "unknown"])
     assert.deepEqual(inDataFile(login(`${name}=planted-value`), "planted-value"), [`entry 0 query ${name}: blocking`]);
-  assert.deepEqual(inDataFile(login("ursprung=955X000111"), "955X000111"), ["entry 0 query ursprung: blocking"]);
+  assert.deepEqual(inDataFile(login("from-page=955X000111"), "955X000111"), ["entry 0 query from-page: blocking"]);
   assert.deepEqual(inDataFile(login("v=1.20.3"), "1.20.3"), ["entry 0 query v: blocking"]);
 });
 
@@ -169,7 +169,38 @@ test("addresses of a signed-out page are explained, its API answers and cookies 
   assert.deepEqual(inDataFile([video], "9f8e7d6c1234 planted-video").map((l) => l.split(": ")[1]), ["blocking", "blocking"]);
   assert.deepEqual(inDataFile([video], "9f8e7d6c1234 planted-video", "", true).map((l) => l.split(": ")[1]), ["explained", "explained"]);
   const answer: Part = { url: "https://api.invalid/v1/notice", mime: "application/json", body: '{"text":"planted-answer"}' };
-  assert.deepEqual(inDataFile([answer], "planted-answer sid=planted-cookie", "", true).map((l) => l.split(": ")[1]), ["blocking", "blocking"]);
+  assert.deepEqual(inDataFile([answer], "planted-answer sid=planted-cookie", "", true).map((l) => l.split(": ")[0]), ["entry 0 header set-cookie", "entry 0 header set-cookie sid", "entry 0 /v1/notice $.text"]);
+});
+
+test("every single cookie and credential counts as a secret, an ordinary setting does not", () => {
+  const secrets = (headers: [string, string][]) => [...sessionSecrets(decodeHar(har([{ url: "https://app.invalid/", headers }]))).keys()].filter((v) => v !== "planted-cookie");
+  assert.deepEqual(secrets([["Cookie", "theme=dark-colours; id=a1b2c3d4e5f6a7; PHPSESSID=abcdefgh; visit=1; q=%C3%BC1b2c3d4e5"]]), ["a1b2c3d4e5f6a7", "abcdefgh", "%C3%BC1b2c3d4e5", "ü1b2c3d4e5"]);
+  assert.deepEqual(secrets([["Authorization", "Bearer planted.token"], ["X-CSRF-Token", "planted-csrf"]]), ["planted.token", "planted-csrf"]);
+  assert.deepEqual(inDataFile([{ url: "https://app.invalid/x", headers: [["Cookie", "theme=dark; id=a1b2c3d4e5f6a7"]] }], "a1b2c3d4e5f6a7"), ["entry 0 header cookie id: blocking"]);
+  const twice = decodeHar(JSON.stringify({ log: { entries: [{ startedDateTime: "", request: { method: "GET", url: "https://app.invalid/" },
+    response: { status: 200, content: {}, headers: [{ name: "Set-Cookie", value: "one=1a2b3c4d5e6f; Path=/" }, { name: "Set-Cookie", value: "two=6f5e4d3c2b1a" }] } }] } }));
+  assert.deepEqual([...sessionSecrets(twice).keys()], ["1a2b3c4d5e6f", "6f5e4d3c2b1a"]);
+});
+
+test("random values are told from words, versions and dates", () => {
+  for (const value of ["9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "GA1.2.1234567890.1690000000", "1a2b3c4d5e6f", "eyJhbGciOiJIUzI1NiJ9", "id-7f8a9b7c6d5e4f"]) assert.equal(looksRandom(value), true, value);
+  for (const value of ["accepted-all-cookies", "color-primary-500", "1.20.3", "2026-12-31T10:00", "Krankenversicherungsbeitrag", "de-DE", "", "12345678"]) assert.equal(looksRandom(value), false, value);
+});
+
+test("of somebody signed out, every answer stays, one for each request", () => {
+  const list = (query: string, body: string, more: Partial<Part> = {}): Part => ({ url: `https://api.invalid/list?${query}`, mime: "application/json", body, ...more });
+  const entries = decodeHar(har([
+    list("q=1", "[1]"), list("q=2", "[2]"), list("q=1", "[1]"), list("q=1", "[3]"), list("q=1", "[1]", { method: "POST" }),
+    { url: "https://app.invalid/a%2Fb/../Old.PNG", status: 302, body: "", size: 0 }, list("t=9", "x", { method: "OPTIONS" }), { url: "https://app.invalid/lost.js", size: 5 },
+  ]));
+  const { manifest, files } = sanitize(entries, { ...options, originals: (url) => [...url.searchParams].map(([k, v]) => [k, v === "2" ? null : v]) });
+  assert.deepEqual(manifest.assets.map((a) => [a.url, a.request?.method, a.request?.query, a.status]), [
+    ["https://api.invalid/list", "GET", [["q", "1"]], 200], ["https://api.invalid/list", "GET", [["q", null]], 200], ["https://api.invalid/list", "GET", [["q", "1"]], 200],
+    ["https://api.invalid/list", "POST", [["q", "1"]], 200], ["https://app.invalid/Old.PNG", "GET", [], 302],
+  ]);
+  assert.deepEqual(manifest.excluded.map((e) => e.reason), ["duplicate", "preflight", "missing-body"]);
+  assert.deepEqual([...files.values()].map(String), ["[1]", "[2]", "[3]", ""]);
+  for (const file of files.keys()) assert.match(file, /^assets\/[0-9a-f]{16}(-[\w-]+)?(\.png)?$/);
 });
 
 test("a recording with traces of a login cannot pass as signed out", () => {

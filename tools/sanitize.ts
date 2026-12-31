@@ -2,9 +2,12 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { CaptureError, decodeHar, findLeaks, isShared, loginTraces, manifestName, openCapture, requirePage, sanitize, writeCapture } from "../index.ts";
+import { CaptureError, decodeHar, findLeaks, isShared, loginTraces, manifestName, openCapture, requirePage, sanitize, writeCapture } from "@ba-lab/capture";
 
-const captures = fileURLToPath(new URL("../../../../.private/captures/", import.meta.url));
+const captures = fileURLToPath(new URL("../.private/captures/", import.meta.url));
+/** What the first captures of this lab came from. */
+const staticHosts = ["web.arbeitsagentur.de", "www.arbeitsagentur.de"];
+const apiHost = "rest.arbeitsagentur.de";
 const usage = `Usage: pnpm capture:sanitize -- <raw.har> <capture-id> --page <url>
   --static-host <host>  host whose files are kept (repeatable; default web. and www.arbeitsagentur.de)
   --api-host <host>     host whose responses are reduced to names and types (repeatable; default rest.arbeitsagentur.de)
@@ -29,17 +32,17 @@ try {
   if (!raw || !id || !values.page || !/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new CaptureError(usage);
   const page = new URL(values.page);
   const entries = decodeHar(readFileSync(path.resolve(process.env["INIT_CWD"] ?? ".", raw), "utf8"));
-  const apiHosts = values["api-host"] ?? ["rest.arbeitsagentur.de"];
+  const apiHosts = values["api-host"] ?? [apiHost];
   const result = sanitize(entries, {
     id, page: page.origin + page.pathname, apiHosts,
-    staticHosts: values["static-host"] ?? ["web.arbeitsagentur.de", "www.arbeitsagentur.de"],
+    staticHosts: values["static-host"] ?? staticHosts,
   });
   requirePage(result.manifest);
   const output = new Map([...result.files, [manifestName, Buffer.from(JSON.stringify(result.manifest))]]);
   const traces = values["signed-out"] ? loginTraces(entries, apiHosts) : [];
   if (traces.length > 0) throw new CaptureError(`Nothing was written, because this recording was not made signed out:\n  ${traces.join("\n  ")}`);
   const leaks = findLeaks(entries, output, apiHosts, {
-    signedOut: values["signed-out"], ...(values["public-text"] ? { publicText: publicText(values["public-text"]) } : {}),
+    signedOut: values["signed-out"], names: ["ursprung"], ...(values["public-text"] ? { publicText: publicText(values["public-text"]) } : {}),
   });
   const blocking = leaks.filter((l) => l.severity === "blocking");
   console.log(`${result.files.size} files, ${result.manifest.endpoints.length} API shapes, ${result.manifest.excluded.length} entries left out`);

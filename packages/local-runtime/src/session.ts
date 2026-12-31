@@ -6,6 +6,7 @@ import path from "node:path";
 import { chromium, type BrowserContext, type Page, type Request } from "playwright-core";
 import type { Experience } from "./experience.ts";
 import { assertIsolated } from "./isolation.ts";
+import { replayOf } from "./replay.ts";
 import { apiResponse, decide, describe, seedPath, type Traffic } from "./routing.ts";
 
 export type Session = Readonly<{
@@ -59,6 +60,7 @@ export async function openSession(
   await assertIsolated();
   const traffic: Traffic[] = [];
   const boundaries: string[] = [];
+  const replay = replayOf(capture);
   const { context, version, close } = options.zoom ? await launchZoomed(experience.browser, options.headless, options.zoom) : await launch(experience.browser, options.headless);
 
   const seed = fixture.seed?.(Date.now()) ?? null;
@@ -72,7 +74,7 @@ export async function openSession(
     if (seeds.some((s) => s.url === request.url())) return route.fulfill({ contentType: "text/html", body: "<!doctype html>" });
     const url = new URL(request.url());
     const navigation = isDocumentNavigation(request);
-    const decision = decide(capture, fixture.routes, { method: request.method(), url, body: request.postData() }, navigation);
+    const decision = decide(replay, fixture.routes, { method: request.method(), url, body: request.postData() }, navigation);
     traffic.push({
       outcome: decision.kind === "blocked" ? decision.reason : decision.kind,
       method: request.method(), url: describe(url), type: request.resourceType(),

@@ -20,6 +20,12 @@ importers:
       '@ba-lab/public-experience':
         specifier: workspace:*
         version: link:apps/public-experience
+      '@ba-lab/recorder':
+        specifier: workspace:*
+        version: link:packages/recorder
+      '@ba-lab/replica':
+        specifier: workspace:*
+        version: link:packages/replica
       '@ba-lab/signed-in-experience':
         specifier: workspace:*
         version: link:apps/signed-in-experience
@@ -73,6 +79,30 @@ importers:
       '@ba-lab/fixtures':
         specifier: workspace:*
         version: link:../fixtures
+      playwright-core:
+        specifier: 1.64.1
+        version: 1.64.1
+
+  packages/recorder:
+    dependencies:
+      '@ba-lab/capture':
+        specifier: workspace:*
+        version: link:../capture
+
+  packages/replica:
+    dependencies:
+      '@ba-lab/capture':
+        specifier: workspace:*
+        version: link:../capture
+      '@ba-lab/fixtures':
+        specifier: workspace:*
+        version: link:../fixtures
+      '@ba-lab/local-runtime':
+        specifier: workspace:*
+        version: link:../local-runtime
+      '@ba-lab/recorder':
+        specifier: workspace:*
+        version: link:../recorder
       playwright-core:
         specifier: 1.64.1
         version: 1.64.1

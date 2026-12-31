@@ -9,6 +9,7 @@ import type { Socket } from "node:net";
 import { promisify } from "node:util";
 import type { Experience } from "./experience.ts";
 import { assertIsolated } from "./isolation.ts";
+import { replayOf } from "./replay.ts";
 import { allowing, apiResponse, decide, describe, seedPath, type Traffic } from "./routing.ts";
 
 /** Serves an experience to a browser that somebody else starts. */
@@ -22,6 +23,9 @@ export type Origin = Readonly<{
   /** Rejects if a request could not be answered because of a fault here. */
   close(): Promise<void>;
 }>;
+
+/** Writes the page that somebody sees instead of one that was not captured. */
+export type Explain = (address: URL) => string;
 
 /** One page of the way in. It writes what belongs to its origin. */
 export type Stop = Readonly<{ url: string; sessionStorage: Readonly<Record<string, string>>; cookies: readonly string[] }>;
@@ -70,6 +74,14 @@ async function textOf(request: http.IncomingMessage): Promise<string | null> {
   return chunks.length ? Buffer.concat(chunks).toString() : null;
 }
 
+/** A header that was sent several times is captured as one text with line breaks. One that Node refuses to send is left out. */
+function sendable(headers: Readonly<Record<string, string>>): http.OutgoingHttpHeaders {
+  const isValid = (name: string, value: string): boolean => {
+    try { http.validateHeaderValue(name, value); return true; } catch { return false; }
+  };
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, value.split("\n")] as const).filter(([name, lines]) => lines.every((line) => isValid(name, line))));
+}
+
 /** A browser says what it wants a document for, but only at secure addresses. */
 const isDocumentNavigation = ({ headers }: http.IncomingMessage, url: URL): boolean =>
   url.protocol === "https:" ? headers["sec-fetch-dest"] === "document" : (headers.accept ?? "").startsWith("text/html");
@@ -77,12 +89,13 @@ const isDocumentNavigation = ({ headers }: http.IncomingMessage, url: URL): bool
 /**
  * Answers every request from the capture or the fixture, like `openSession`, but to a browser that connects through `port`.
  * All sessions share the fixture, and each one resets it when it begins, so they have to follow one another.
+ * Opening a page that was not captured leaves the current one in place, unless `explain` writes one for it.
  */
-export async function serveOrigin(experience: Pick<Experience, "startUrl">, capture: Capture, create: () => Fixture, port: number): Promise<Origin> {
+export async function serveOrigin(experience: Pick<Experience, "startUrl">, capture: Capture, create: () => Fixture, port: number, explain?: Explain): Promise<Origin> {
   await assertIsolated();
   const begin = () => {
     const fixture = create();
-    return { fixture, stops: stopsOf(fixture.seed?.(Date.now()) ?? null, experience.startUrl) };
+    return { fixture, replay: replayOf(capture), stops: stopsOf(fixture.seed?.(Date.now()) ?? null, experience.startUrl) };
   };
   let current = begin();
   const entry = current.stops[0]!.url;
@@ -116,11 +129,11 @@ export async function serveOrigin(experience: Pick<Experience, "startUrl">, capt
       return;
     }
     const navigation = isDocumentNavigation(request, url);
-    const decision = decide(capture, current.fixture.routes, { method, url, body: await textOf(request) }, navigation);
+    const decision = decide(current.replay, current.fixture.routes, { method, url, body: await textOf(request) }, navigation);
     note(decision.kind === "blocked" ? decision.reason : decision.kind, method, url, type);
     switch (decision.kind) {
       case "asset":
-        response.writeHead(decision.asset.status, { ...allowing(headers.origin), ...decision.asset.headers }).end(capture.read(decision.asset));
+        response.writeHead(decision.asset.status, { ...allowing(headers.origin), ...sendable(decision.asset.headers) }).end(capture.read(decision.asset));
         return;
       case "api": {
         const { status, headers: own, body } = apiResponse(decision.answer, headers.origin);
@@ -130,7 +143,8 @@ export async function serveOrigin(experience: Pick<Experience, "startUrl">, capt
       case "blocked":
         // Status 205 leaves the current document in place and ends the navigation, like an aborted one. After 204 the document stays
         // too, but Playwright goes on waiting for a new one. Anything else fails as a broken connection.
-        if (navigation) response.writeHead(205).end();
+        if (navigation && explain) response.writeHead(404, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(explain(url));
+        else if (navigation) response.writeHead(205).end();
         else request.socket.destroy();
     }
   };
