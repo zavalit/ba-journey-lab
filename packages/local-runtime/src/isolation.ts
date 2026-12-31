@@ -3,7 +3,9 @@ import { connect, createServer, type AddressInfo, type NetConnectOpts } from "no
 import { fileURLToPath } from "node:url";
 
 const guardVariable = "BA_LAB_GUARD_PORT";
+const portVariable = "BA_LAB_OPEN_PORT";
 export const denyEgress = fileURLToPath(new URL("../deny-egress.sb", import.meta.url));
+const onePort = fileURLToPath(new URL("../one-port.sb", import.meta.url));
 
 export class IsolationError extends Error {
   override name = "IsolationError";
@@ -43,11 +45,30 @@ export async function assertIsolated(): Promise<void> {
 
 export const insideIsolation = (): boolean => process.env[guardVariable] !== undefined;
 
-/** Runs a script and everything it starts without any network. Resolves with its exit code. */
+/** The one port that the sandbox leaves open, if the launcher was asked for it. */
+export function openPort(): number {
+  const port = Number(process.env[portVariable]);
+  if (!Number.isInteger(port) || port <= 0) throw new IsolationError("No port is open. Start Mesh in the sandbox: pnpm mesh -- <suite file>");
+  return port;
+}
+
+/** The system chooses it, and it is free again when this returns. */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+/**
+ * Runs a script and everything it starts without any network. Resolves with its exit code.
+ * With `openPort`, they reach each other through one port of this machine, and still nothing else.
+ */
 export async function runIsolated(
   script: string,
   args: readonly string[] = [],
-  options: Readonly<{ profile?: string; env?: Readonly<Record<string, string>> }> = {},
+  options: Readonly<{ profile?: string; env?: Readonly<Record<string, string>>; openPort?: boolean }> = {},
 ): Promise<number> {
   if (process.platform !== "darwin") throw new IsolationError("Isolation is implemented for macOS only");
   let connections = 0;
@@ -61,9 +82,11 @@ export async function runIsolated(
     // Control: without the sandbox both targets answer.
     for (const target of [listener(port), resolver])
       if ((await attempt(target)) !== "connected") throw new IsolationError("A guard target cannot be reached, so nothing would be proven");
-    const child = spawn("/usr/bin/sandbox-exec", ["-f", options.profile ?? denyEgress, process.execPath, script, ...args], {
+    const open = options.openPort ? String(await freePort()) : undefined;
+    const rules = open ? ["-D", `PORT=${open}`, "-f", options.profile ?? onePort] : ["-f", options.profile ?? denyEgress];
+    const child = spawn("/usr/bin/sandbox-exec", [...rules, process.execPath, script, ...args], {
       stdio: "inherit",
-      env: { ...process.env, ...options.env, [guardVariable]: String(port) },
+      env: { ...process.env, ...options.env, [guardVariable]: String(port), ...(open && { [portVariable]: open }) },
     });
     const forward = (signal: NodeJS.Signals) => child.kill(signal);
     process.on("SIGINT", forward).on("SIGTERM", forward);

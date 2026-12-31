@@ -1,0 +1,11 @@
+(version 1)
+(allow default)
+; Like deny-egress.sb, except for one port of this machine. The browser reaches the captured pages through it.
+; Everything else is refused, other local ports included.
+(deny network-outbound)
+(deny network-inbound)
+(deny network-bind)
+(allow network-bind (local unix-socket))
+(allow network-bind (local ip (string-append "localhost:" (param "PORT"))))
+(allow network-inbound (local ip (string-append "localhost:" (param "PORT"))))
+(allow network-outbound (remote ip (string-append "localhost:" (param "PORT"))))

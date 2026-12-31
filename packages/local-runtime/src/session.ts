@@ -6,9 +6,7 @@ import path from "node:path";
 import { chromium, type BrowserContext, type Page, type Request } from "playwright-core";
 import type { Experience } from "./experience.ts";
 import { assertIsolated } from "./isolation.ts";
-import { decide, describe } from "./routing.ts";
-
-export type Traffic = Readonly<{ outcome: "asset" | "api" | "boundary" | "no-local-answer" | "websocket"; method: string; url: string; type: string }>;
+import { apiResponse, decide, describe, seedPath, type Traffic } from "./routing.ts";
 
 export type Session = Readonly<{
   page: Page;
@@ -64,7 +62,7 @@ export async function openSession(
   const { context, version, close } = options.zoom ? await launchZoomed(experience.browser, options.headless, options.zoom) : await launch(experience.browser, options.headless);
 
   const seed = fixture.seed?.(Date.now()) ?? null;
-  const seeds = (seed?.storage ?? []).map(({ origin, sessionStorage }) => ({ url: `${origin}/__ba-lab-seed`, sessionStorage }));
+  const seeds = (seed?.storage ?? []).map(({ origin, sessionStorage }) => ({ url: origin + seedPath, sessionStorage }));
   await context.routeWebSocket(/.*/, (socket) => {
     traffic.push({ outcome: "websocket", method: "GET", url: describe(new URL(socket.url())), type: "websocket" });
     void socket.close();
@@ -82,18 +80,8 @@ export async function openSession(
     switch (decision.kind) {
       case "asset":
         return route.fulfill({ status: decision.asset.status, headers: decision.asset.headers, body: capture.read(decision.asset) });
-      case "api": {
-        const { status, body, contentType } = decision.answer;
-        const origin = request.headers()["origin"];
-        return route.fulfill({
-          status,
-          headers: {
-            ...(origin ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true" } : {}),
-            ...(body === undefined ? {} : { "content-type": contentType ?? "application/json" }),
-          },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        });
-      }
+      case "api":
+        return route.fulfill(apiResponse(decision.answer, request.headers()["origin"]));
       case "blocked":
         if (navigation) boundaries.push(url.href);
         // An aborted navigation leaves the current document in place, like a link whose target never answers.

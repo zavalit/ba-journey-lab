@@ -33,6 +33,8 @@ The rest of the CV page and of P01, including the number and order of keyboard s
 | Saving an entry | Never recorded, because nothing was saved in the real service. Address and fields come from the original code. The success code is an assumption, and the local service accepts everything the form lets through. |
 | Suggestions for "Beruf" and "Ort" | Never recorded. The fields come from the original code, the few suggestions are invented, and so is their order. |
 
+With `pnpm mesh`, another browser reads the same answers through a proxy. `pnpm test:origin` compares the structure of the three start pages with the lab's own browser: no difference. Behaviour after that was not compared. Known differences: the referrer of the first page is empty, a leaving link ends with status 205 instead of an aborted request, and there is no page zoom.
+
 Requests that fail locally:
 
 | Page | Request | Effect |

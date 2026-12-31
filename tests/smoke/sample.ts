@@ -13,6 +13,8 @@ const files: Readonly<Record<string, readonly [mime: string, body: string]>> = {
 document.querySelector("button").onclick = (e) => { const open = e.target.getAttribute("aria-expanded") !== "true"; e.target.setAttribute("aria-expanded", open); document.querySelector("#answer").hidden = !open; };
 customElements.define("sample-card", class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<button aria-label='Inside shadow'>x</button>"; } });
 fetch("https://api.sample.invalid/person/42").then((r) => r.json()).then((p) => { document.querySelector("#who").textContent = p.name; });`],
+  // Not used by the page itself. A module of another origin only loads if that origin allows it.
+  "https://static.sample.invalid/extra.js": ["application/javascript", "export const loaded = true;"],
 };
 
 const assets: Asset[] = Object.entries(files).map(([url, [mimeType, body]]) => ({
