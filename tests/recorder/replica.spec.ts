@@ -6,6 +6,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { written } from "../../packages/recorder/tests/consents.ts";
 import { type File, site } from "./site.ts";
 import { hasExtension, type Lab, withRecorder } from "./support.ts";
 
@@ -18,8 +19,8 @@ test.afterEach(() => { rmSync(folder, { recursive: true, force: true }); });
 const disk = () => readdirSync(folder, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => `${f.name}\n${readFileSync(path.join(f.parentPath, f.name), "latin1")}`).join("\n");
 const saved = () => openRecording(folder, readdirSync(folder)[0]!);
 
-async function replicaOf(recording: SavedRecording, work: (replica: Replica) => Promise<void>, explain?: Explain): Promise<void> {
-  const replica = await openReplica(recording, { headless: true, ...(explain && { explain }) });
+async function replicaOf(recording: SavedRecording, work: (replica: Replica) => Promise<void>, explain?: Explain, missed?: (method: string, url: string) => void): Promise<void> {
+  const replica = await openReplica(recording, { headless: true, ...(explain && { explain }), ...(missed && { missed }) });
   try { await work(replica); } finally { await replica.close(); }
 }
 const verdicts = (results: readonly Result[]) => results.map((r) => [r.action, r.verdict, ...r.differences.map((d) => `${d.what}: ${d.recorded} → ${d.replica}`)]);
@@ -136,6 +137,56 @@ frames[1].document.body.innerHTML = "<button>Agree</button>";` },
     await expect(tab.getByRole("heading")).toHaveText("This page is not in the recording");
     await expect(tab.locator("body")).toContainText("https://list.invalid/item?id=3");
   }, missingPage);
+});
+
+for (const choice of ["Keep", "Replace by placeholders"]) test(`a chat that waits for the decision about cookies: ${choice}`, async () => {
+  const [sid, consent] = ["9f8e7d6c5b4a39281706", written({ at: Date.now(), vendors: 1200 })];
+  await withRecorder(site({
+    "https://shop.invalid/": html(`<main><button>Accept all</button><a href="/chat">Chat</a></main><script>document.querySelector("button").onclick = async (e) => {
+  const { consent } = await (await fetch("https://consent.shop.invalid/accept", { credentials: "include" })).json();
+  if (consent.startsWith("C")) e.target.remove();
+};</script>`),
+    // Only the server sets the cookie.
+    "https://consent.shop.invalid/accept": { ...json({ consent }), headers: { "set-cookie": `sid=${sid}; Domain=shop.invalid; Path=/\nchoice=${consent}; Domain=shop.invalid; Path=/; Max-Age=3600; Secure; SameSite=Lax` } },
+    "https://shop.invalid/chat": html(`<main><button>Ask</button><p role="status"></p></main><script>
+const decided = new Promise((resolve) => { if (/choice=C/.test(document.cookie)) resolve(); else fetch("/dialog.html").catch(() => 0); });
+document.querySelector("button").onclick = async () => {
+  const say = (text) => { document.querySelector("p").textContent = text; };
+  say("One moment"); await decided; say((await (await fetch("/reply")).json()).text);
+};</script>`),
+    "https://shop.invalid/reply": json({ text: "Good day" }),
+  }), async (lab) => {
+    const { page } = lab;
+    const panel = await lab.panel();
+    await panel.click("Record");
+    await panel.shows("Recording");
+    await act(page, () => page.getByRole("button", { name: "Accept all" }).click({ delay: 60 }), () => page.getByRole("link", { name: "Chat" }).click({ delay: 60 }), () => page.getByRole("button", { name: "Ask" }).click({ delay: 60 }));
+    await expect(page.getByRole("status")).toHaveText("Good day");
+    await panel.click("Stop");
+    await panel.shows("Please review");
+    await panel.shows(/Your decision in the cookie dialog\s+choice\s/);
+    expect(await panel.text()).not.toContain(consent.slice(0, 20));
+    await panel.click(choice, "Your decision in the cookie dialog");
+    await panel.click("Save");
+    await panel.shows(/4 files.*0 left out, 3 steps/);
+  }, { recordings: folder });
+  for (const value of [sid, consent, "sid="]) expect(disk()).not.toContain(value);
+  const recording = saved();
+  const missed: string[] = [];
+  await replicaOf(recording, async (replica) => {
+    const { page } = replica;
+    await page.getByRole("button", { name: "Accept all" }).click();
+    await page.waitForTimeout(300);
+    await page.getByRole("link", { name: "Chat" }).click();
+    await page.getByRole("button", { name: "Ask" }).click();
+    if (choice === "Keep") await expect(page.getByRole("status")).toHaveText("Good day");
+    else await expect.poll(() => missed).toEqual(["GET https://shop.invalid/dialog.html"]);
+  }, missingPage, (method, url) => missed.push(`${method} ${url}`));
+  if (choice === "Keep") await replicaOf(recording, async (replica) => {
+    expect(verdicts(await repeat(replica, recording.file.steps))).toEqual(['button "Accept all"', 'link "Chat"', 'button "Ask"'].map((name) => [`Click on ${name}`, "same"]));
+    expect(replica.unanswered()).toEqual([]);
+  });
+  expect(missed).toHaveLength(choice === "Keep" ? 0 : 1);
 });
 
 test("a replica that behaves differently is reported", async () => {

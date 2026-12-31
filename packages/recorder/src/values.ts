@@ -32,8 +32,8 @@ const edges: Readonly<Record<Charset, readonly [start: string, end: string]>> = 
 
 export type Finder = Readonly<{ value: string; in(bytes: Bytes, charset?: Charset): boolean; replace(bytes: Bytes, charset?: Charset): Bytes }>;
 
-/** Looks for one value. An ordinary word counts only on its own, a random value also inside a longer one. */
-export function finder(value: string, { anyCase = false }: Readonly<{ anyCase?: boolean }> = {}): Finder {
+/** Looks for one value. An ordinary word counts only on its own, a random value also inside a longer one. `to` stands in its place. */
+export function finder(value: string, { anyCase = false, to }: Readonly<{ anyCase?: boolean; to?: string }> = {}): Finder {
   const wordsOnly = !looksRandom(value);
   const prepared = new Map<Charset, readonly Readonly<{ from: Bytes; to: Bytes; pattern: RegExp }>[]>();
   const prepare = (charset: Charset) => {
@@ -43,7 +43,7 @@ export function finder(value: string, { anyCase = false }: Readonly<{ anyCase?: 
     const spellings = anyCase ? [value, value.toLowerCase(), value.toUpperCase()] : [value];
     const pairs = new Map(spellings.flatMap((spelling) => writings.flatMap((write) => {
       // Half a character cannot be written into an address.
-      try { return [[bytesOf(write(spelling), charset), bytesOf(write(placeholder(spelling)), charset)] as const]; } catch { return []; }
+      try { return [[bytesOf(write(spelling), charset), bytesOf(write(to ?? placeholder(spelling)), charset)] as const]; } catch { return []; }
     })));
     const made = [...pairs].filter(([from]) => from !== "").map(([from, to]) => {
       const literal = from.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");

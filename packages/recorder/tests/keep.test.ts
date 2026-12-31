@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, test } from "node:test";
 import { handedTokens, personalValues } from "../src/personal.ts";
 import { finder, Pieces } from "../src/values.ts";
+import { written } from "./consents.ts";
 import { type Decision, keepIn, openRecording, type Recording, type Review } from "../src/index.ts";
 
 type Answer = Readonly<{ url: string; body?: string | Buffer; type?: string; headers?: Record<string, string>; kind?: string; status?: number; ask?: Record<string, string>; post?: string; at?: number; missing?: "too-large"; raw?: boolean }>;
@@ -89,6 +90,40 @@ test("values of the session are replaced everywhere, also escaped, encoded and i
   assert.deepEqual(capture.manifest.assets.map((a) => a.sizeMatchesOriginal), [false, false, true, true]);
   assert.equal(file.altered.length, 2);
   assert.deepEqual(capture.manifest.assets[1]!.request!.query, [["t", null]]);
+});
+
+test("what was allowed in a cookie dialog is asked about, and only then kept, with its cookie", () => {
+  const [sid, sent, kept] = ["9f8e7d6c5b4a39281706", written({ at: Date.UTC(2026, 11, 31, 16, 42) }), written({ at: Date.UTC(2026, 11, 31) })];
+  const from = recording([
+    { url: `${site}/`, body: html("<button>Accept</button>"), headers: { "set-cookie": `sid=${sid}; Path=/` } },
+    { url: `${site}/accept`, body: JSON.stringify({ consent: sent }), type: "application/json", headers: { "set-cookie": `sid=${sid}; Path=/\nchoice=${sent}; Path=/; Max-Age=900; Secure\nid=${sid}|${sent}` } },
+    // The same answer, and only the second one sets the cookie.
+    { url: `${site}/state`, body: "{}", type: "application/json" }, { url: `${site}/state`, body: "{}", type: "application/json", headers: { "set-cookie": `choice=${sent}` } },
+    { url: `${site}/next?consent=${sent}`, body: html(`<script>start("${sent}", "${sid}")</script>`), ask: { cookie: `sid=${sid}; choice=${sent}` } },
+  ], { storage: [JSON.stringify({ choice: sent })] });
+  const cookies = (r: ReturnType<typeof open>) => r.saved().capture.manifest.assets.map((a) => a.headers["set-cookie"]);
+  for (const answers of [{}, { consent: "replace" }] as const) {
+    const r = open(from);
+    assert.deepEqual([r.review.questions, r.review.replaced], [[{ kind: "consent", examples: ["choice"], count: 1, files: [], onPage: false, choices: ["keep", "replace"] }], 1]);
+    assert.ok("saved" in r.decide(answers));
+    for (const value of [sid, sent, kept, "set-cookie", "choice="]) assert.ok(!r.disk().includes(value), value);
+    assert.deepEqual([cookies(r), r.saved().file.leftOut], [[undefined, undefined, undefined, undefined], []]);
+  }
+  const r = open(from);
+  assert.ok("saved" in r.decide({ consent: "keep" }));
+  for (const value of [sid, sent]) assert.ok(!r.disk().includes(value), value);
+  assert.deepEqual(cookies(r), [undefined, `choice=${kept}; Path=/; Secure`, undefined, `choice=${kept}`, undefined]);
+  const { capture } = r.saved();
+  assert.equal(capture.read(capture.manifest.assets[1]!).toString(), JSON.stringify({ consent: kept }));
+  assert.match(capture.read(capture.manifest.assets[4]!).toString(), new RegExp(`start\\("${kept}", "0x0x`));
+  assert.deepEqual(capture.manifest.assets[4]!.request!.query, [["consent", null]]);
+  // A site may have it ready for everybody. Then there is nothing to hide, but the cookie is still the person's.
+  const ready = open(recording([
+    { url: `${site}/`, body: html("") }, { url: `${site}/dialog.js`, body: `accept("${kept}")`, type: "text/javascript" }, { url: `${site}/accept`, headers: { "set-cookie": `choice=${kept}` } },
+  ]));
+  assert.deepEqual(ready.asked, { consent: ["choice"] });
+  assert.ok("saved" in ready.decide());
+  assert.deepEqual(cookies(ready), [undefined, undefined, undefined]);
 });
 
 test("an address that the page keeps in the browser is no secret, but a token in it is", () => {

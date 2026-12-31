@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { compose } from "../src/compose.ts";
 import { examine, questionsOf } from "../src/examine.ts";
 import type { Recording } from "../src/index.ts";
+import { written } from "./consents.ts";
 
 /** The same numbers in every run. */
 let seed = 1;
@@ -11,7 +12,8 @@ const pick = <T>(of: readonly T[]): T => of[Math.floor(random() * of.length)]!;
 const several = <T>(most: number, make: () => T): readonly T[] => Array.from({ length: Math.floor(random() * (most + 1)) }, make);
 
 const sid = "9f8e7d6c5b4a39281706";
-const values = ["Zoltan", "zoltan", "Berlin Mitte", "35799301", "/tags/try.asp", "try.asp", "tags", "sample.invalid", "a=b", "x&y", "a+b", "a%20b", "%", "XXX", "xXx-00", "00-xx", "Gr\u00fc\u00dfe", "jo@doe.example", "Zoltan/Berlin", "0170 1234567", '{"a":"Zoltan"}', "https://other.invalid/x?q=Zoltan", sid, "8CU507GON99aa"];
+const consents = [written({ at: Date.UTC(2026, 11, 31, 16, 42) }), written({ at: Date.UTC(2026, 11, 31) })];
+const values = ["Zoltan", "zoltan", "Berlin Mitte", "35799301", "/tags/try.asp", "try.asp", "tags", "sample.invalid", "a=b", "x&y", "a+b", "a%20b", "%", "XXX", "xXx-00", "00-xx", "Gr\u00fc\u00dfe", "jo@doe.example", "Zoltan/Berlin", "0170 1234567", '{"a":"Zoltan"}', "https://other.invalid/x?q=Zoltan", sid, "8CU507GON99aa", ...consents];
 const encoded = (value: string): string => pick([encodeURIComponent, (v: string) => encodeURIComponent(encodeURIComponent(v)), (v: string) => encodeURIComponent(v).toLowerCase(), (v: string) => encodeURIComponent(v).replaceAll("%20", "+")])(value);
 const address = (host = pick(["sample.invalid", "other.invalid", "berlin.invalid", "35799301.other.invalid", `${sid}.other.invalid`])): string => {
   const query = several(3, () => `${pick(["q", "id", encoded(pick(values))])}=${encoded(pick(values))}`).join("&");
@@ -37,7 +39,7 @@ function anyRecording(): Recording {
       const type = i ? pick(["text/html", "application/json", "text/javascript", "image/png"]) : "text/html";
       const redirect = i > 0 && random() < 0.3;
       const body = Buffer.from(redirect ? "" : text());
-      const headers = { "content-type": type, ...(random() < 0.3 && { "cache-control": "public, max-age=3600" }), ...(redirect && { location: target() }), ...(random() < 0.2 && { "set-cookie": `sid=${pick([sid, "8CU507GON99aa"])}; Path=/` }) };
+      const headers = { "content-type": type, ...(random() < 0.3 && { "cache-control": "public, max-age=3600" }), ...(redirect && { location: target() }), ...(random() < 0.2 && { "set-cookie": `sid=${pick([sid, "8CU507GON99aa", ...consents])}; Path=/` }) };
       return {
         body: body.length ? body : null,
         resource: {

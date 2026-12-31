@@ -110,9 +110,11 @@ A question has a `kind`, some `examples`, their `count`, some of the `files` the
 | `entered` | values from the address of the page, and what may have been typed and came back | all |
 | `media` | pictures and other files that the site does not declare the same for everybody | `keep`, `leave-out` |
 | `name` | names of elements with a word that is in no content | `keep`, `leave-out` |
+| `consent` | what was allowed in a cookie dialog, if it is written as the Transparency and Consent Framework 2 prescribes. The examples are the names of the cookies | `keep`, `replace` |
 
 - `keep`: as it is. `replace`: letters become x and digits 0. `leave-out`: files with it are left out, and names with it stay open.
-- **No answer counts as `leave-out`.**
+- **No answer counts as `leave-out`**, and for `consent` as `replace`.
+- A consent that is kept loses the time of the day. The cookies that an answer set for it are kept with it, without their end and only if they hold nothing else and a script can read them. Pages often wait for a consent, so without it a chat or a video may load forever in the replica.
 - Texts of one or two letters and numbers of up to four digits say too little about a person to be asked about.
 
 ## Limits
@@ -126,4 +128,4 @@ A question has a `kind`, some `examples`, their `count`, some of the `files` the
 
 ## What the messages contain
 
-Real content: cookies, answers of servers, names of elements. The program keeps all of it in memory, and writes only what the decision allows. Values of the browser session and bodies of requests are never written. A typed text is written only if it came back in an answer and the person chose to keep it.
+Real content: cookies, answers of servers, names of elements. The program keeps all of it in memory, and writes only what the decision allows. Values of the browser session and bodies of requests are never written. The only cookies that can be are those of a `consent`. A typed text is written only if it came back in an answer and the person chose to keep it.

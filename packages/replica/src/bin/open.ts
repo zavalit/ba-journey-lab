@@ -9,7 +9,16 @@ await forRecording(import.meta.url, async (recording) => {
     console.log(`Not in the recording: ${describe(address)}`);
     return missingPage(address);
   };
-  const replica = await openReplica(recording, { headless: false, explain });
+  const told = new Set<string>();
+  const missed = (method: string, url: string): void => {
+    // Every address once, however often and with whatever query it is asked for.
+    const line = `Not in the recording: ${method} ${url.split("?")[0]}`;
+    if (told.has(line)) return;
+    if (told.size === 0) console.log("If a part of the page keeps loading, it may be waiting for an answer that follows here.");
+    told.add(line);
+    console.log(line);
+  };
+  const replica = await openReplica(recording, { headless: false, explain, missed });
   console.log(`LOCAL REPLICA of ${recording.file.start.url}, not the website.`);
   console.log(`Chromium ${replica.browserVersion}, no network. Close the window to end.`);
   const context = replica.page.context();

@@ -34,7 +34,7 @@ export type SeenStep = Readonly<{
   after: Readonly<{ kind: "focus"; element: SeenElement | null; sameElement: boolean; url: string; dialogs: readonly Named[] }> | Readonly<{ kind: "document-left" }>;
 }>;
 
-export const questionKinds = ["entered", "email", "phone", "bank", "ip", "media", "name"] as const;
+export const questionKinds = ["entered", "email", "phone", "bank", "ip", "media", "name", "consent"] as const;
 export type QuestionKind = (typeof questionKinds)[number];
 const choices = ["keep", "replace", "leave-out"] as const;
 export type Choice = (typeof choices)[number];

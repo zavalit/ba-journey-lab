@@ -1,4 +1,5 @@
 import { type HarEntry, isIdentifier, looksRandom, sessionSecrets } from "@ba-lab/capture";
+import { consentCookieNames, consentIn } from "./consent.ts";
 import type { Recording } from "./intake.ts";
 import { callbackIn, decoded, documentUrl, holds, itemsOf, mayHold, pageOf, type Item } from "./items.ts";
 import { handedTokens, personalValues } from "./personal.ts";
@@ -15,6 +16,8 @@ export type Examined = Readonly<{
   secrets: readonly Finder[];
   /** How many of them were in a content. */
   found: number;
+  /** What was allowed in a cookie dialog, and whether a file for everybody has it too. */
+  consents: ReadonlyMap<string, boolean>;
   /** To be decided by the person. */
   values: Readonly<Partial<Record<QuestionKind, readonly Finder[]>>>;
   media: ReadonlySet<Item>;
@@ -110,9 +113,15 @@ export function examine(recording: Recording, tell: Tell = () => undefined): Exa
   const inHost = (value: string): boolean => items.some((i) => i.entry.url.host.includes(value));
 
   const secrets = new Map<string, Finder>();
+  const consents = new Map<string, boolean>();
+  const isFound = (value: string): boolean => secrets.has(value) || consents.has(value);
   const addSecret = (value: string, isCredential = false): void => {
-    if (value.length < 6 || secrets.has(value) || placeholder(value) === value) return;
+    if (value.length < 6 || isFound(value) || placeholder(value) === value) return;
     const found = finder(value);
+    if (consentIn(value) !== null) {
+      consents.set(value, isPublic(found));
+      return;
+    }
     // A page may keep the name of a host. A cookie in the name of a host stays a cookie.
     if (!isPublic(found) && (isCredential || !inHost(value))) secrets.set(value, found);
   };
@@ -127,7 +136,7 @@ export function examine(recording: Recording, tell: Tell = () => undefined): Exa
   const ask = (kind: QuestionKind, value: string, publicToo = false): void => {
     const of = (values[kind] ??= new Map());
     // What looks like its own placeholder says nothing.
-    if (secrets.has(value) || of.has(value) || placeholder(value) === value.toLowerCase()) return;
+    if (isFound(value) || of.has(value) || placeholder(value) === value.toLowerCase()) return;
     if (publicToo || !(inHost(value) || isPublic(finder(value)))) of.set(value, finder(value, { anyCase: !looksRandom(value) }));
   };
   for (const [at, item] of items.entries()) {
@@ -174,7 +183,7 @@ export function examine(recording: Recording, tell: Tell = () => undefined): Exa
       const offered = isPlain(value) || contentHas(exact, atMs);
       // Nobody can tell a typed value from another one. One that is left open also fits what a replay types.
       if (!typed && offered) writable.add(value);
-      if (at < 0 || isPlain(value) || !says(value) || secrets.has(value)) continue;
+      if (at < 0 || isPlain(value) || !says(value) || isFound(value)) continue;
       // A file for everybody counts only if the request had the value too, which is rare enough to be looked at each time.
       const returns = (v: Finder) => (answers.mayHave(value) ? v.in(stepNames) || items.slice(at).some((i) => holds(i, v)) : items.slice(at).some((i) => i.shared && holds(i, v)));
       if (looksRandom(value)) {
@@ -193,7 +202,7 @@ export function examine(recording: Recording, tell: Tell = () => undefined): Exa
 
   tell("questions", 0, 1);
   return {
-    recording, items, page, writable, secrets: [...secrets.values()], found: [...secrets.values()].filter((s) => items.some((i) => holds(i, s))).length,
+    recording, items, page, writable, consents, secrets: [...secrets.values()], found: [...secrets.values()].filter((s) => items.some((i) => holds(i, s))).length,
     values: Object.fromEntries(Object.entries(values).filter(([, of]) => of.size).map(([kind, of]) => [kind, [...of.values()]])),
     media: new Set(items.filter((i) => i.isMedia && !i.lost)),
     names: unexplained(new Set(steps.flatMap(namesOf)), items, contents),
@@ -222,7 +231,7 @@ const some = (texts: Iterable<string>, count: number): readonly string[] => [...
 const fileOf = ({ entry: { url } }: Item): string => url.host + url.pathname;
 
 /** What a person has to look at. Chrome takes no answer above 1 MB, so it holds examples only. */
-export function questionsOf({ items, page, values, media, names }: Examined): readonly Question[] {
+export function questionsOf({ items, page, values, media, names, consents }: Examined): readonly Question[] {
   const questions: Question[] = (Object.entries(values) as [QuestionKind, readonly Finder[]][]).map(([kind, found]) => {
     const files = items.filter((i) => found.some((f) => holds(i, f)));
     return {
@@ -232,6 +241,11 @@ export function questionsOf({ items, page, values, media, names }: Examined): re
   });
   if (media.size) questions.push({ kind: "media", examples: some([...media].map(fileOf), 50), count: media.size, files: [], onPage: page.some((p) => media.has(p)), choices: ["keep", "leave-out"] });
   if (names.size) questions.push({ kind: "name", examples: some(names, 50), count: names.size, files: [], onPage: false, choices: ["keep", "leave-out"] });
+  if (consents.size) {
+    const cookies = consentCookieNames(items.map((i) => i.entry));
+    const examples = some(cookies.length ? cookies : [...consents.keys()].map((c) => short(c, 40)), 50);
+    questions.push({ kind: "consent", examples, count: examples.length, files: [], onPage: false, choices: ["keep", "replace"] });
+  }
   return questions;
 }
 

@@ -1,8 +1,9 @@
 import { type HarEntry, type Manifest, maskPath, type Query, sanitize } from "@ba-lab/capture";
+import { consentCookies, consentIn } from "./consent.ts";
 import { type Examined, isWritable } from "./examine.ts";
 import { decoded, documentUrl, holds, type Item } from "./items.ts";
 import type { Decision, Environment, QuestionKind, SeenElement, SeenStep } from "./protocol.ts";
-import { bytesOf, type Finder, textOf } from "./values.ts";
+import { bytesOf, finder, type Finder, textOf } from "./values.ts";
 
 /** An address without what may not be written. `null` stands for a value that was there. */
 export type Address = Readonly<{ url: string; query: Query; hash: string | null }>;
@@ -42,7 +43,13 @@ function addressTexts(url: URL, query: Query, location?: string): readonly strin
 }
 
 /** Makes what is written out of a recording and a decision. Null if the page itself would be missing. */
-export function compose({ recording, items, page, secrets, values, media, names, writable }: Examined, id: string, { answers, without }: Omit<Decision, "name">): Composed | null {
+export function compose({ recording, items, page, secrets: session, consents, values, media, names, writable }: Examined, id: string, { answers, without }: Omit<Decision, "name">): Composed | null {
+  const keepsConsent = answers.consent === "keep";
+  // A consent belongs to the session, unless the person says otherwise. Even then the time of the day does.
+  const secrets = [...session, ...[...consents].flatMap(([value, isPublic]) => {
+    const kept = keepsConsent ? consentIn(value)! : undefined;
+    return isPublic || kept === value ? [] : [finder(value, kept === undefined ? {} : { to: kept })];
+  })];
   const asked = Object.entries(values) as [QuestionKind, readonly Finder[]][];
   // A value may be of two kinds, such as a mail address that was entered. The stricter answer counts.
   const dropped = asked.flatMap(([kind, found]) => (answers[kind] === "keep" || answers[kind] === "replace" ? [] : found.map((value) => ({ kind, value }))));
@@ -101,6 +108,7 @@ export function compose({ recording, items, page, secrets, values, media, names,
   const refusals = new Map(items.map((i) => [i, refusal(i)]));
 
   const queries = new Map<URL, Query>();
+  const cookies = new Map<URL, string>();
   const altered = new Set<URL>();
   const entries = items.filter((i) => refusals.get(i) === null).flatMap((item): HarEntry[] => {
     const { entry } = item;
@@ -120,6 +128,7 @@ export function compose({ recording, items, page, secrets, values, media, names,
       return [];
     }
     queries.set(url, query);
+    if (keepsConsent) cookies.set(url, consentCookies(entry.responseHeaders.get("set-cookie") ?? "").filter((c) => !isRefused(c)).join("\n"));
     const here = masked.filter((f) => holds(item, f));
     const bytes = item.bytes !== null && here.length ? here.reduce((b, f) => f.replace(b, item.charset), item.bytes) : item.bytes;
     const isAltered = bytes !== item.bytes;
@@ -129,7 +138,7 @@ export function compose({ recording, items, page, secrets, values, media, names,
   if (page.some((p) => refusals.get(p) !== null)) return null;
   const start = addressOf(new URL(recording.page));
   const { manifest, files } = sanitize(entries, {
-    id, page: start.url, staticHosts: [...new Set(entries.map((e) => e.url.host))], apiHosts: [], originals: (url) => queries.get(url)!,
+    id, page: start.url, staticHosts: [...new Set(entries.map((e) => e.url.host))], apiHosts: [], originals: (url) => queries.get(url)!, cookies: (url) => cookies.get(url) ?? "",
   });
 
   const nameOf = (name: string): string | null => (isRefused(mask(name)) || (names.has(name) && answers.name !== "keep") ? null : mask(name));
@@ -147,12 +156,12 @@ export function compose({ recording, items, page, secrets, values, media, names,
     leftOut: items.flatMap((i) => { const reason = refusals.get(i)!; return reason ? [{ method: i.entry.method, url: listed(i.entry.url), reason }] : []; }),
     altered: [...new Set(manifest.assets.filter((a) => paths.has(a.url) && !a.sizeMatchesOriginal).map((a) => a.path))],
   };
-  requireClean({ manifest, files, file }, entries, secrets, refused.map((r) => r.value));
+  requireClean({ manifest, files, file }, keepsConsent, secrets, refused.map((r) => r.value));
   return { manifest, files, file };
 }
 
 /** The last look before anything is written. It does not trust the steps before it, and finding something is a fault of this program. */
-function requireClean({ manifest, files, file }: Composed, entries: readonly HarEntry[], secrets: readonly Finder[], refused: readonly Finder[]): void {
+function requireClean({ manifest, files, file }: Composed, keepsConsent: boolean, secrets: readonly Finder[], refused: readonly Finder[]): void {
   const fault = () => new Error("Something that must not be written is still in the result");
   const written = JSON.stringify([manifest, file]);
   for (const { value } of secrets) if (written.includes(JSON.stringify(value).slice(1, -1)) || written.includes(encodeURIComponent(value))) throw fault();
@@ -172,5 +181,7 @@ function requireClean({ manifest, files, file }: Composed, entries: readonly Har
     const bytes = body.toString("latin1");
     if (secrets.some((s) => bytes.includes(bytesOf(s.value)))) throw fault();
   }
-  if (entries.some((e) => e.responseHeaders.has("set-cookie") && written.includes("set-cookie"))) throw fault();
+  // No cookie is written, except one with a consent that the person keeps.
+  const cookies = manifest.assets.flatMap((a) => a.headers["set-cookie"]?.split("\n") ?? []);
+  if (cookies.some((c) => !keepsConsent || consentCookies(c)[0] !== c)) throw fault();
 }

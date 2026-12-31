@@ -11,6 +11,8 @@ export type Options = Readonly<{ id: string; page: string; staticHosts: readonly
    * request. Says which values of a query may be written.
    */
   originals?: (url: URL) => Query;
+  /** Cookies that an answer may still set, as lines of `set-cookie`. Without this, and in every other kind of recording, there are none. */
+  cookies?: (url: URL) => string;
 }>;
 
 const keptHeaders = [
@@ -62,13 +64,14 @@ export function sanitize(entries: readonly HarEntry[], options: Options): Saniti
   const keepOriginal = (e: HarEntry, query: Query): void => {
     const body = e.body ?? Buffer.alloc(0);
     const sha256 = createHash("sha256").update(body).digest("hex");
+    const cookies = options.cookies?.(e.url);
     const asset: Asset = {
       url: bare(e.url), path: contentPath(e.url, sha256), sha256, bytes: body.length, mimeType: e.mimeType, status: e.status,
-      headers: headersOf(e, [...keptHeaders, "location"]), sizeMatchesOriginal: e.size === body.length, request: { method: e.method, query },
+      headers: { ...headersOf(e, [...keptHeaders, "location"]), ...(cookies && { "set-cookie": cookies }) }, sizeMatchesOriginal: e.size === body.length, request: { method: e.method, query },
     };
     const request = JSON.stringify([asset.url, asset.request]);
     const before = latest.get(request);
-    if (before?.sha256 === sha256 && before.status === asset.status) {
+    if (before?.sha256 === sha256 && before.status === asset.status && before.headers["set-cookie"] === asset.headers["set-cookie"]) {
       exclude(e, "duplicate");
       return;
     }
